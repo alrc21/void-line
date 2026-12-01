@@ -1,0 +1,31 @@
+/* VOID: L.I.N.E — tokens. Mirror of Figma "VOID: L.I.N.E — System" variables. Change both or neither. */
+/* our own faces, cut from Archivo (OFL): Void Display carries THE LINE through every letter; Void Text is wide and quiet */
+@font-face { font-family: 'Void Display'; src: url(./fonts/VoidDisplay.woff2) format('woff2'); font-weight: 400; font-display: block; }
+@font-face { font-family: 'Void Text'; src: url(./fonts/VoidText.woff2) format('woff2'); font-weight: 300 600; font-stretch: 112% 125%; font-display: block; }
+:root {
+  /* exterior */
+  --void: #050507;        /* the void, never pure black */
+  --bone: #ECEAE4;        /* primary text */
+  --ash: #8C8B93;         /* secondary text */
+  --rule: rgba(236, 234, 228, .14); /* hairlines */
+  --signal: #E5483B;      /* THE LINE — only accent; also the red of the figures */
+  /* interior (the drawings) */
+  --paper: #F2EFE7;
+  --ballpoint: #2B2FA8;
+  --ballpoint-deep: #14176B;
+  --flesh: #E5483B;
+  --flesh-deep: #A3231C;
+  /* type: Void Display for what must be remembered, Void Text for everything else */
+  --font: 'Void Text', 'Helvetica Neue', Arial, sans-serif;
+  --font-display: 'Void Display', 'Void Text', sans-serif;
+  --t-display: 400 clamp(28px, 3.4vw, 50px)/1.08 var(--font-display);
+  --t-title: 400 20px/1.3 var(--font);
+  --t-body: 400 15px/1.55 var(--font);
+  --t-label: 500 10.5px/1.2 var(--font);
+  --track-wide: .32em;    /* wordmark only */
+  --track-label: .18em;   /* uppercase labels */
+  /* space (8pt) & motion */
+  --s1: 8px; --s2: 16px; --s3: 24px; --s4: 40px; --s5: 64px;
+  --ease: cubic-bezier(.2, .7, .1, 1);
+  --slow: 1600ms; --mid: 600ms;
+}

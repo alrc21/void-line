@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>VOID: L.I.N.E</title>
+<link rel="icon" href="glyph.svg" type="image/svg+xml">
+<meta name="description" content="Location Index: Null Entry. A file that does not exist.">
+</head>
+<body class="is-boot">
+<canvas id="c"></canvas>
+<div id="bars" aria-hidden="true"><i></i><i></i></div>
+
+<section id="boot" aria-label="Access">
+  <header class="mark"><span class="glyph"></span><span class="wm">VOID<b>:</b> L.I.N.E</span></header>
+  <div class="file">
+    <p class="label l1">File 0/4 · Classification: none exists</p>
+    <h1 class="display l2">Location index:<br>null entry</h1>
+    <p class="body l3">This record was never filed.<br>You are reading it anyway.</p>
+    <div class="skin l4" role="group" aria-label="Subject"><span class="label">Subject</span>
+      <button data-skin="white" aria-pressed="true"><i class="sw"></i>Bone</button>
+      <button data-skin="black" aria-pressed="false"><i class="sw"></i>Obsidian</button></div>
+    <button id="enter" class="btn l4" disabled>Loading</button>
+    <p class="hint l5">Press any key. Headphones on.</p>
+  </div>
+  <footer class="meta l5">
+    <span>RA <i class="redact" style="width:72px"></i></span>
+    <span>DEC <i class="redact" style="width:56px"></i></span>
+    <span>Epoch unresolved</span>
+    <span class="grow"></span>
+    <span id="load">0%</span>
+  </footer>
+</section>
+
+<div id="hud" aria-live="polite">
+  <header class="mark"><span class="glyph"></span><span class="wm">VOID<b>:</b> L.I.N.E</span></header>
+  <div id="tx" class="tx"><i></i><span></span><i></i></div>
+  <dl class="readouts">
+    <div><dt id="r-k1">Dist</dt><dd id="r-v1">—</dd></div>
+    <div><dt>Alt</dt><dd id="r-v2">—</dd></div>
+    <div><dt>Signal</dt><dd id="r-v3">—</dd></div>
+  </dl>
+  <div id="beacon" aria-hidden="true"><i></i><span></span></div>
+  <div id="prompt" class="prompt"></div>
+  <div id="help" class="help"></div>
+</div>
+
+<section id="chapter" aria-live="polite"><span class="num"></span><h2></h2><p></p></section>
+
+<section id="end" aria-label="File closed">
+  <p class="e1">You were not supposed to be here.</p>
+  <p class="e2">Neither were they.</p>
+  <div class="e3"><span class="glyph"></span><p class="label">File closed</p><p class="wm">VOID<b>:</b> L.I.N.E</p>
+    <button id="again" class="btn">Return to the void</button></div>
+</section>
+
+<section id="pause" aria-label="Paused">
+  <p class="label">Paused</p>
+  <dl class="keys">
+    <div><dt>W A S D</dt><dd>Move</dd></div>
+    <div><dt>Mouse</dt><dd>Look</dd></div>
+    <div><dt>Shift</dt><dd>Run · boost (hold W)</dd></div>
+    <div><dt>Space</dt><dd>Jump · let go of a wall</dd></div>
+    <div><dt>W at a wall</dt><dd>Climb · Shift leaps</dd></div>
+    <div><dt>Q</dt><dd>Call the ship to you</dd></div>
+    <div><dt>E</dt><dd>Board · leave the ship</dd></div>
+    <div><dt>Space · C</dt><dd>In the ship: rise · sink</dd></div>
+    <div><dt>H</dt><dd>Hint: where the opening is</dd></div>
+  </dl>
+  <button id="resume" class="btn">Resume</button>
+  <p class="hint">Any key to continue</p>
+</section>
+
+<script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,22 @@
+{
+  "name": "void-line",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "model": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/build.py",
+    "avatar": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/avatar.py",
+    "figures": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/figures.py",
+    "play": "node verify/play.mjs",
+    "verify": "node verify/shots.mjs"
+  },
+  "dependencies": {
+    "three": "^0.187.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.58.0",
+    "vite": "^8.3.8"
+  }
+}
