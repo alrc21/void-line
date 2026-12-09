@@ -326,6 +326,7 @@ export function buildInterior(renderer, figures) {
       renderer.setRenderTarget(target); renderer.compile(scene, camera);
       renderer.setRenderTarget(null); renderer.compile(quadScene, quadCam);
     },
+    raw() { renderer.setRenderTarget(null); renderer.setClearColor(0x000000, 1); renderer.clear(); renderer.render(scene, camera); }, // film capture: the scene before the ink pass
     render() {
       renderer.setRenderTarget(target);
       renderer.setClearColor(0x000000, 0);

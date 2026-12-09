@@ -1173,6 +1173,7 @@ async function init() {
     shots[SHOT]?.();
     if (SHOT === 'boot') { body.classList.add('is-boot'); body.classList.remove('is-play'); S.mode = 'boot'; }
     window.__fps = () => 1 / (frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length);
+    window.__S = S; window.__cam = camera; window.__inside = inside; window.__T3 = THREE; window.__C = C; window.__shots = shots; // film capture (verify/film.mjs)
     window.__keys = keys; window.__r = renderer; window.__dbg = { composer, ext, ship, hero, rim, key };
   }
   requestAnimationFrame(frame);
