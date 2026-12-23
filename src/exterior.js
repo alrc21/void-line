@@ -21,6 +21,7 @@ GATE.out = new THREE.Vector3(Math.SQRT1_2, 0, Math.SQRT1_2);
 // the second ending swallows the structure: from then on nothing of it is solid (collapse.js sets this)
 let GONE = false;
 export const setGone = (v) => { GONE = v; };
+export const isGone = () => GONE;
 export function gateFrame(local) {
   const d = GATE.c0 - (local.x + local.z) * Math.SQRT1_2;
   const lat = (local.x - local.z) * Math.SQRT1_2;
@@ -130,12 +131,13 @@ varying vec3 vW; varying vec3 vN; varying vec3 vL;
 #ifdef COLLAPSE
 varying float vHeat; uniform vec4 uHole; uniform vec4 uPull;
 #endif
-float relief(vec3 p, float fw){
-  float h = vnoise(p * .11) * 2.6;
-  if (fw < 1.6) h += vnoise(p * .62) * .42;
-  if (fw < .35) h += abs(vnoise(p * 1.3 + 9.) - .5) * .10 + vnoise(p * vec3(5.1, 2.3, 5.1)) * .035;
-  if (fw < .06) h += vnoise(p * 13.) * .012 + vnoise(p * 31.) * .005;
-  return h;
+// the slope of the stone's height, octaves by distance
+vec3 relief(vec3 p, float fw){
+  vec3 g = vnoiseD(p * .11).xyz * .286;
+  if (fw < 1.6) g += vnoiseD(p * .62).xyz * .26;
+  if (fw < .35) { vec4 r = vnoiseD(p * 1.3 + 9.); g += r.xyz * sign(r.w - .5) * .13 + vnoiseD(p * vec3(5.1, 2.3, 5.1)).xyz * vec3(5.1, 2.3, 5.1) * .035; }
+  if (fw < .06) g += vnoiseD(p * 13.).xyz * .156 + vnoiseD(p * 31.).xyz * .155;
+  return g;
 }
 void main(){
   vec3 p = vL;
@@ -178,9 +180,7 @@ void main(){
   float glass = max(step(.965, hp) * smoothstep(.5, .9, bd), uCrystal);
 
   // relief: one height field, three octaves by distance
-  float e = max(.022, fw * .8);
-  vec3 g = vec3(0.);
-  if (fw < 5.) { float h0 = relief(p, fw); g = (vec3(relief(p + vec3(e, 0, 0), fw), relief(p + vec3(0, e, 0), fw), relief(p + vec3(0, 0, e), fw)) - h0) / e; }
+  vec3 g = fw < 5. ? relief(p, fw) : vec3(0.);
   vec3 Np = normalize(N - g * mix(.62, .03, glass) * (1. - .5 * smoothstep(1., 5., fw)));
   Np = normalize(Np + (T * sign(q2.x) * lip.x + B * sign(q2.y) * lip.y) * .6 * (1. - uCrystal) * (1. - smoothstep(1., 4., fw)));
 
@@ -569,11 +569,35 @@ function makeSlabs() {
     return true;
   };
   const M = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+  // the first block a ray meets between t0 and t1, on its real faces: { s, t } or null; n gets the face's normal
+  const rayM = new THREE.Matrix4(), rayI = new THREE.Matrix4(), lr = new THREE.Ray(), tri = [0, 1, 2].map(() => new THREE.Vector3()), at = new THREE.Vector3(), e1 = new THREE.Vector3(), e2 = new THREE.Vector3(), found = { s: null, t: 0 };
+  const ray = (o, d, t0, t1, n) => {
+    found.s = null; found.t = t1;
+    for (const s of list) {
+      if (s.dead > 0) continue;
+      e1.subVectors(s.pos, o); const tc = e1.dot(d), R = s.L * 0.95;
+      if (tc < t0 - R || tc > found.t + R || e1.lengthSq() - tc * tc > R * R) continue;
+      s.m.getMatrixAt(s.idx, rayM); if (Math.abs(rayM.determinant()) < 1e-6) continue;
+      rayI.copy(rayM).invert(); lr.origin.copy(o).applyMatrix4(rayI); lr.direction.copy(d).transformDirection(rayI);
+      const P = s.m.geometry.attributes.position;
+      for (let i = 0; i < P.count; i += 3) {
+        for (let j = 0; j < 3; j++) tri[j].fromBufferAttribute(P, i + j);
+        if (!lr.intersectTriangle(tri[0], tri[1], tri[2], true, at)) continue;
+        const t = at.applyMatrix4(rayM).sub(o).dot(d);
+        if (t < t0 || t > found.t) continue;
+        found.t = t; found.s = s;
+        for (const v of tri) v.applyMatrix4(rayM);
+        n.crossVectors(e1.subVectors(tri[1], tri[0]), e2.subVectors(tri[2], tri[0])).normalize();
+      }
+    }
+    return found.s ? found : null;
+  };
   const pq = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
   const update = (t, dt, pull) => { // pull: the singularity (collapse.js), which takes these as well, the near ones first
     for (const c of chunks) {
       if (c.life <= 0 && c.life !== -1) { c.life = -1; c.m.setMatrixAt(c.idx, M.makeScale(1e-4, 1e-4, 1e-4)); }
       if (c.life <= 0) continue;
+      if (pull?.gone) c.life = Math.min(c.life, 0.4);
       c.life -= dt; c.vel.multiplyScalar(Math.exp(-dt * 0.12)); c.pos.addScaledVector(c.vel, dt); c.a += c.w * dt;
       c.m.setMatrixAt(c.idx, M.compose(c.pos, q.setFromAxisAngle(c.axis, c.a), sc.setScalar(c.L * Math.min(1, Math.max(c.life, 0) / 2.5))));
       c.hot *= Math.exp(-dt * 0.6); c.m.geometry.attributes.aS.setW(c.idx, c.hot * 1.3);
@@ -598,7 +622,7 @@ function makeSlabs() {
     for (const m of kinds) { m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aS.needsUpdate = true; }
   };
   update(0, 0);
-  return { group, list, pull: null, update, hit, burst, reset() { for (const s of list) { s.dead = 0; s.hp = s.hp0; s.hurt = 0; s.back = 1; s.off.set(0, 0, 0); s.push.set(0, 0, 0); } for (const c of chunks) c.life = Math.min(c.life, 0); } };
+  return { group, list, pull: null, update, hit, ray, burst, reset() { for (const s of list) { s.dead = 0; s.hp = s.hp0; s.hurt = 0; s.back = 1; s.off.set(0, 0, 0); s.push.set(0, 0, 0); } for (const c of chunks) c.life = Math.min(c.life, 0); } };
 }
 
 // ── The others: shapes in the haze, kilometres off. You never reach them. It was not the only one.

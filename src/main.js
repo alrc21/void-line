@@ -987,16 +987,16 @@ async function init() {
   function guns(dt) {
     S.gunT -= dt;
     if (!firing() || S.gunT > 0) return;
+    if (Math.abs(Math.atan2(Math.sin(S.yaw - S.sh.yaw), Math.cos(S.yaw - S.sh.yaw))) > 0.7) return; // the barrels are in the hull: they wait for it to come round
     S.gunT = 0.135; const i = (S.barrel ^= 1);
     if (ship.muzzle) ship.muzzle(i, gunP); else gunP.copy(S.sh.pos).addScaledVector(right(S.sh.yaw), i ? 1.7 : -1.7).addScaledVector(fwd(S.sh.yaw), 5).setY(S.sh.pos.y - 1);
     // both barrels converge on what the sight covers
     camera.getWorldDirection(gunD);
-    const t = rayStructure(tmp.copy(camera.position).sub(SP), gunD, 2200, nTmp);
-    gunD.multiplyScalar(t > 60 ? t : 1100).add(camera.position).sub(gunP).normalize();
+    gunD.multiplyScalar(shots.aim(camera.position, gunD, camera.position.distanceTo(gunP) + 2)).add(camera.position).sub(gunP).normalize();
     shots.fire(gunP, gunD);
     ship.recoil?.(i);
     fx.emit({ at: gunP, n: 5, vel: tmp3.copy(gunD).multiplyScalar(14).add(S.sh.vel), spread: 2.5, drag: 3, life: 0.35, size: 0.09, color: [3.4, 2.2, 1.2] });
-    S.sh.vel.addScaledVector(gunD, -0.35); S.shake = Math.max(S.shake, 0.045); S.sh.kickV.x += 0.05;
+    S.sh.vel.addScaledVector(gunD, -0.06); S.shake = Math.max(S.shake, 0.045); S.sh.kickV.x += 0.05;
     ext.flash(gunP, 0.12, 1, 0.8, 0.6);
     sfx.shot(i);
     $('#sight').classList.toggle('kick');
@@ -1551,6 +1551,6 @@ async function init() {
     window.__S = S; window.__cam = camera; window.__inside = inside; window.__T3 = THREE; window.__C = C; window.__shots = shots; // film capture (verify/film.mjs)
     window.__keys = keys; window.__r = renderer;
   }
-  window.__cam = camera; window.__dbg = { composer, ext, ship, hero, rim, key, final }; // verify/play.mjs reads them
+  window.__cam = camera; window.__dbg = { shots, fx, composer, ext, ship, hero, rim, key, final }; // verify/play.mjs reads them
   requestAnimationFrame(frame);
 }

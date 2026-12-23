@@ -145,6 +145,16 @@ const parts = {
     await t.fly([hp[0] * 1.12, hp[1], hp[2] * 1.12 + 40], hp); await p.keyboard.down('KeyX');
     for (let i = 0; i < 20 && !(await S(() => __b.dead > 0)); i++) { await S(() => { const h = __S.sh.pos, c = __cam.position, q = __b.pos; const dx = q.x - c.x, dy = q.y - c.y, dz = q.z - c.z; __S.yaw = __S.yawT = Math.atan2(-dx, -dz); __S.pitch = __S.pitchT = Math.atan2(dy, Math.hypot(dx, dz)); }); await p.waitForTimeout(400); }
     await p.keyboard.up('KeyX'); t.ok(await S(() => __b.dead > 0), 'a drifting block breaks under fire'); await t.shot('guns-slab');
+    // what the sight covers is what gets hit: far, near, and with the wall close behind
+    for (const off of [160, 60, 34]) {
+      const q = await S(() => { const b = __dbg.ext.slabs.list.filter((s) => s.L > 12 && s.dead <= 0 && Math.hypot(s.pos.x, s.pos.z) > 700 && !s.used)[0]; b.used = 1; b.hp = 99; window.__b = b; return b.pos.toArray(); });
+      const l = Math.hypot(q[0], q[2]); await t.fly([q[0] * (1 + off / l), q[1], q[2] * (1 + off / l)], q); await p.waitForTimeout(500);
+      await S(() => { const w = (a) => Math.atan2(Math.sin(a), Math.cos(a)), D = __cam.position.clone(); // the view sits a little above the pitch: close the loop on it
+        const f = () => { __cam.getWorldDirection(D); const c = __cam.position, q = __b.pos, dx = q.x - c.x, dy = q.y - c.y, dz = q.z - c.z; __S.yaw = __S.yawT = __S.yaw + 0.2 * w(Math.atan2(-dx, -dz) - Math.atan2(-D.x, -D.z)); __S.pitch = __S.pitchT = __S.pitch + 0.2 * (Math.atan2(dy, Math.hypot(dx, dz)) - Math.asin(D.y)); window.__aim = requestAnimationFrame(f); }; f(); });
+      await p.waitForTimeout(900);
+      await p.keyboard.down('KeyX'); await p.waitForTimeout(700); await p.keyboard.up('KeyX'); await p.waitForTimeout(300); await S(() => cancelAnimationFrame(__aim));
+      t.ok(await S(() => __b.hp <= 97), `at ${off} m the shots land on what the sight covers (${await S(() => 99 - __b.hp)} hits)`);
+    }
     await t.fly([-420, 700, -1250], [-40, 688, -380]); await t.until('F is offered apart from Fire', () => document.querySelector('#prompt').textContent.includes('Unmake'));
   },
   // the second ending: F, the void, the failing program, NULL ENTRY; and the world back
@@ -152,7 +162,8 @@ const parts = {
     const { p, S } = t; await enter(t); const far = [[-420, 700, -1250], [-40, 688, -380]];
     await t.fly([-170, 700, -400], [-40, 699, -380]); await p.waitForTimeout(900); t.ok(!(await t.prompt()).includes('Unmake'), 'no F from point-blank');
     await t.fly(...far); await t.until('F prompt when the structure is in the sights', () => document.querySelector('#prompt').textContent.includes('Unmake'));
-    await p.keyboard.press('KeyF'); await t.until('F fires: the collapse takes the ship and the camera', () => __S.mode === 'collapse' && !!__S.cl); await t.until('the seed struck: the singularity is open', () => __S.cl.t > 3.4); await t.shot('collapse-hole');
+    await p.keyboard.down('KeyX'); await p.waitForTimeout(1500); await p.keyboard.up('KeyX'); await p.waitForTimeout(1400); t.ok(await S(() => __dbg.fx.marks) > 0, 'shots leave their marks in the stone');
+    await p.keyboard.press('KeyF'); await t.until('F fires: the collapse takes the ship and the camera', () => __S.mode === 'collapse' && !!__S.cl); await t.until('the seed struck: the singularity is open', () => __S.cl.t > 3.4); t.ok(await S(() => __dbg.fx.marks === 0 && __dbg.shots.live === 0), 'and the marks and the shots went with the stone'); await t.shot('collapse-hole');
     await p.keyboard.press('Escape'); await p.waitForTimeout(200); const a = await S(() => [__S.paused, __S.cl.t, __ac.map((c) => c.state).join()]); await p.waitForTimeout(1200); const c = await S(() => [__S.cl.t, __ac.map((c) => c.state).join()]);
     t.ok(a[0] && a[1] === c[0] && !c[1].includes('running'), 'Esc pauses the collapse, picture and sound'); await p.keyboard.press('Escape'); await t.until('and resumes it', (x) => !__S.paused && __S.cl.t > x && __ac.some((c) => c.state === 'running'), c[0]);
     await S(() => { __S.cl.t = 1.15 + 9; }); await p.waitForTimeout(700); await t.shot('collapse-implode');

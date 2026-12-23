@@ -8,6 +8,15 @@ float vnoise(vec3 x){
   return mix(mix(mix(hash13(i), hash13(i + vec3(1,0,0)), f.x), mix(hash13(i + vec3(0,1,0)), hash13(i + vec3(1,1,0)), f.x), f.y),
              mix(mix(hash13(i + vec3(0,0,1)), hash13(i + vec3(1,0,1)), f.x), mix(hash13(i + vec3(0,1,1)), hash13(i + vec3(1,1,1)), f.x), f.y), f.z);
 }
+// the same noise with its slope: xyz the gradient, w the value
+vec4 vnoiseD(vec3 x){
+  vec3 i = floor(x), t = fract(x), f = t * t * (3. - 2. * t), df = 6. * t * (1. - t);
+  float a = hash13(i), b = hash13(i + vec3(1,0,0)), c = hash13(i + vec3(0,1,0)), d = hash13(i + vec3(1,1,0));
+  float e = hash13(i + vec3(0,0,1)), g = hash13(i + vec3(1,0,1)), h = hash13(i + vec3(0,1,1)), k = hash13(i + vec3(1,1,1));
+  vec4 zx = mix(vec4(a, b, c, d), vec4(e, g, h, k), f.z); vec2 yx = mix(zx.xy, zx.zw, f.y);
+  vec4 dz = vec4(e, g, h, k) - vec4(a, b, c, d); vec2 dzy = mix(dz.xy, dz.zw, f.y), dy = zx.zw - zx.xy;
+  return vec4(df * vec3(yx.y - yx.x, mix(dy.x, dy.y, f.x), mix(dzy.x, dzy.y, f.x)), mix(yx.x, yx.y, f.x));
+}
 float fbm(vec3 p){ float a = .5, s = 0.; for (int i = 0; i < 5; i++){ s += a * vnoise(p); p = p * 2.03 + 17.1; a *= .5; } return s; }
 float fbm3(vec3 p){ float a = .5, s = 0.; for (int i = 0; i < 3; i++){ s += a * vnoise(p); p = p * 2.03 + 17.1; a *= .5; } return s; }
 `;

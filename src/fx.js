@@ -200,6 +200,8 @@ export function makeFX(scene) {
       for (const m of craters) if (m.visible) { m.material.uniforms.uAge.value += dt; if (m.material.uniforms.uAge.value > 22) m.visible = false; }
       if (shock.visible) { shockU.uT.value += dt; if (shockU.uT.value > 1.1) shock.visible = false; }
     },
+    unmark() { for (const m of craters) m.visible = false; }, // the stone they were in is gone
+    get marks() { return craters.filter((m) => m.visible).length; },
     clear() {
       mode.fill(0); A.fill(0); Z.fill(0); alive = 0; g.attributes.aAlpha.needsUpdate = true;
       for (const m of craters) m.visible = false;

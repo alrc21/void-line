@@ -1,7 +1,7 @@
 // The ordinary guns: two thin barrels, a needle of light from each in turn. They mark the stone and break what drifts.
 // They cannot hurt the structure: only F does that (collapse.js).
 import * as THREE from 'three';
-import { U, CENTER, PLATFORM, rayStructure } from './exterior.js';
+import { U, CENTER, PLATFORM, rayStructure, isGone } from './exterior.js';
 
 const N = 28, SPEED = 820, RANGE = 2200, LEN = 46;
 const VERT = /* glsl */ `
@@ -37,7 +37,8 @@ export function makeShots({ scene, ext, fx, floorAlive, onHit }) {
   scene.add(m);
   const list = Array.from({ length: N }, () => ({ on: false, o: new THREE.Vector3(), d: new THREE.Vector3(), s: 0, max: 0, n: new THREE.Vector3(), stone: false, fade: 0 }));
   let next = 0, live = 0;
-  const p = new THREE.Vector3(), v = new THREE.Vector3(), lp = new THREE.Vector3();
+  const p = new THREE.Vector3(), v = new THREE.Vector3(), lp = new THREE.Vector3(), hn = new THREE.Vector3();
+  let gone = false;
   const SPARK = [3.6, 1.9, 0.8], GRIT = [0.10, 0.095, 0.085];
 
   function strike(at, n, d, stone, slab) {
@@ -48,31 +49,36 @@ export function makeShots({ scene, ext, fx, floorAlive, onHit }) {
     ext.flash(at, 0.5 + r * 0.25, 1, 0.55, 0.25);
     onHit(far, slab);
   }
+  function ground(from, d, n) { // the structure or the floor, whichever comes first; -1: nothing
+    let t = isGone() ? -1 : rayStructure(lp.copy(from).sub(CENTER), d, RANGE, n);
+    if (floorAlive() && d.y < 0) { const tf = -from.y / d.y; if (tf > 0 && (t < 0 || tf < t) && p.copy(from).addScaledVector(d, tf).distanceTo(PLATFORM.center) < PLATFORM.R * 0.85) { t = tf; n.set(0, 1, 0); } }
+    return t;
+  }
   return {
     fire(from, dir) {
       const s = list[next]; next = (next + 1) % N;
       s.on = true; s.s = 0; s.fade = 0; s.o.copy(from); s.d.copy(dir).normalize(); s.stone = false; s.max = RANGE;
-      const t = rayStructure(lp.copy(from).sub(CENTER), s.d, RANGE, s.n);
+      const t = ground(from, s.d, s.n);
       if (t > 0) { s.max = t; s.stone = true; }
-      if (floorAlive() && s.d.y < 0) { const tf = -from.y / s.d.y; if (tf > 0 && tf < s.max && p.copy(from).addScaledVector(s.d, tf).distanceTo(PLATFORM.center) < PLATFORM.R * 0.85) { s.max = tf; s.n.set(0, 1, 0); s.stone = true; } }
+    },
+    // how far along the sight the first thing is, past the ship itself
+    aim(from, dir, near) {
+      const t = ground(from, dir, hn), far = t > near ? t : 1100, h = ext.slabs.pull ? null : ext.slabs.ray(from, dir, near, far, hn);
+      return Math.max(h ? h.t : far, near + 12);
     },
     update(dt) {
+      // the structure is unmade: what was on its way there, and every mark left in it, goes too
+      if (isGone() !== gone) { gone = isGone(); if (gone) { this.clear(); fx.unmark(); } }
       live = 0;
       list.forEach((s, i) => {
         if (!s.on) { T.setW(i, 0); return; }
         live++;
         const s0 = s.s; s.s += SPEED * dt;
         if (!s.fade) {
-          let best = Math.min(s.s, s.max), hit = null;
-          for (const b of ext.slabs.list) { // what drifts: spheres are enough at this speed
-            if (b.dead > 0 || ext.slabs.pull) continue;
-            v.subVectors(b.pos, s.o); const tc = v.dot(s.d), rr = b.r * 0.92, dd = v.lengthSq() - tc * tc;
-            if (dd > rr * rr) continue;
-            const t = tc - Math.sqrt(rr * rr - dd); if (t >= s0 - 2 && t < best) { best = t; hit = b; }
-          }
+          const h = ext.slabs.pull ? null : ext.slabs.ray(s.o, s.d, s0, Math.min(s.s, s.max), hn), hit = h && h.s, best = h ? h.t : Math.min(s.s, s.max);
           if (hit || s.s >= s.max) {
             p.copy(s.o).addScaledVector(s.d, best); s.s = best; s.fade = 0.001;
-            if (hit) { strike(p, v.subVectors(p, hit.pos).normalize(), s.d, false, hit); ext.slabs.hit(hit, s.d, 1); }
+            if (hit) { strike(p, hn, s.d, false, hit); ext.slabs.hit(hit, s.d, 1); }
             else if (s.stone) strike(p, s.n, s.d, true, null);
           }
         } else s.s = s0;                                     // it stopped: the tail runs in after it
