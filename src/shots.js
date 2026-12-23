@@ -3,7 +3,7 @@
 import * as THREE from 'three';
 import { U, CENTER, PLATFORM, rayStructure, isGone } from './exterior.js';
 
-const N = 28, SPEED = 820, RANGE = 2200, LEN = 46;
+const N = 28, SPEED = 820, RANGE = 2200, LEN = 170;
 const VERT = /* glsl */ `
 attribute vec4 aT; attribute vec4 aH; uniform vec3 uCamPos; uniform float uPxW; varying vec2 vQ; varying float vK;
 void main(){
@@ -17,11 +17,12 @@ const FRAG = /* glsl */ `
 varying vec2 vQ; varying float vK;
 void main(){
   // white where it is now, blue just ahead of it, the red end of the light left behind
-  float u = vQ.x, y = vQ.y, core = exp(-y * y * 2.6), halo = exp(-y * y * .5);
-  float head = smoothstep(.70, .93, u) * smoothstep(1., .965, u);
+  // a needle: drawn to a point at both ends, so it stays a line when you look along it
+  float u = vQ.x, y = vQ.y / max(.04, smoothstep(0., .8, u) * smoothstep(1., .82, u)), core = exp(-y * y * 2.6), halo = exp(-y * y * .5);
+  float head = smoothstep(.55, .9, u);
   vec3 c = vec3(1., .96, .9) * head * core * 7.;
-  c += vec3(.12, .36, 1.) * smoothstep(.86, .985, u) * smoothstep(1., .99, u) * halo * 2.4;
-  c += mix(vec3(.9, .10, .03), vec3(1., .46, .12), smoothstep(.2, .8, u)) * pow(u, 3.) * (1. - head) * core * 1.5;
+  c += vec3(.12, .36, 1.) * smoothstep(.75, .97, u) * halo * 1.6;
+  c += mix(vec3(.9, .10, .03), vec3(1., .46, .12), smoothstep(.2, .8, u)) * u * u * (1. - head) * core * 2.4;
   gl_FragColor = vec4(c * vK, 1.);
 }`;
 

@@ -986,8 +986,10 @@ async function init() {
   const gunP = new THREE.Vector3(), gunD = new THREE.Vector3();
   function guns(dt) {
     S.gunT -= dt;
-    if (!firing() || S.gunT > 0) return;
-    if (Math.abs(Math.atan2(Math.sin(S.yaw - S.sh.yaw), Math.cos(S.yaw - S.sh.yaw))) > 0.7) return; // the barrels are in the hull: they wait for it to come round
+    // the barrels are in the hull: they wait for it to come round, and the sight dims meanwhile
+    const off = Math.abs(Math.atan2(Math.sin(S.yaw - S.sh.yaw), Math.cos(S.yaw - S.sh.yaw))) > 0.9;
+    $('#sight').classList.toggle('off', off);
+    if (off || !firing() || S.gunT > 0) return;
     S.gunT = 0.135; const i = (S.barrel ^= 1);
     if (ship.muzzle) ship.muzzle(i, gunP); else gunP.copy(S.sh.pos).addScaledVector(right(S.sh.yaw), i ? 1.7 : -1.7).addScaledVector(fwd(S.sh.yaw), 5).setY(S.sh.pos.y - 1);
     // both barrels converge on what the sight covers

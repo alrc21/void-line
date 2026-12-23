@@ -161,6 +161,7 @@ body.is-play:not(.is-free) { cursor: none; }
 /* the sight: two cuts either side of nothing, and a count under it. They jump apart a hair with each shot. */
 #sight { position: absolute; left: 50%; top: 50%; opacity: 0; transition: opacity var(--mid); }
 body.is-flying #sight { opacity: .85; }
+body.is-flying #sight.off { opacity: .2; }
 #sight i { position: absolute; top: 0; width: 13px; height: 1px; background: var(--bone); box-shadow: 0 0 6px rgba(5,5,7,.8); }
 #sight i:first-child { right: 10px; transform: rotate(1.5deg); } #sight i:last-child { left: 10px; transform: rotate(-1deg); }
 #sight.kick i:first-child { right: 15px; }

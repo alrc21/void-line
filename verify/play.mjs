@@ -170,6 +170,8 @@ const parts = {
     await S(() => { __S.cl.t = 1.15 + 19.3; }); await t.until('the void: the ship is yours again', () => __S.mode === 'ship');
     const y = await S(() => __S.sh.pos.y); await t.hold(['Space'], 1200); t.ok(await S((y) => __S.sh.pos.y > y + 3, y), 'it still flies'); await p.keyboard.down('KeyX'); await p.waitForTimeout(500); await p.keyboard.up('KeyX');
     await S(() => { __S.sh.pos.set(0, 620, 0); __S.sh.vel.set(0, 0, 0); }); await p.waitForTimeout(500); t.ok(await S(() => Math.hypot(__S.sh.pos.x, __S.sh.pos.z) < 6 && __S.mode === 'ship'), 'nothing is solid where the structure was'); await t.shot('collapse-void');
+    await p.keyboard.down('KeyX'); await p.waitForTimeout(900); await p.keyboard.up('KeyX'); await p.waitForTimeout(500);
+    t.ok(await S(() => __dbg.fx.marks === 0), 'firing into the void marks nothing');
     await S(() => { __S.cl.t = 1.15 + 34; }); await t.until('the program fails: the readouts corrupt', () => document.querySelector('.readouts dt').textContent !== 'Opening' || document.querySelector('#hud .wm').textContent !== 'VOID: L.I.N.E'); await t.shot('collapse-fail');
     await S(() => { __S.cl.t = 1.15 + 42; }); await t.until('on black: NOTHING EXISTS.', () => __S.mode === 'null' && document.querySelector('#end .e1').textContent === 'Nothing exists.');
     await S(() => { __S.cl.t = 1.15 + 51; }); await t.until('the card: NULL ENTRY', () => document.querySelector('#end').className.includes('s3') && document.querySelector('#end .label').textContent === 'Null entry'); await p.waitForTimeout(2200); await t.shot('collapse-null');
