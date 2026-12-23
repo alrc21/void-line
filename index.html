@@ -15,7 +15,7 @@
   <header class="mark"><span class="glyph"></span><span class="wm">VOID<b>:</b> L.I.N.E</span></header>
   <div class="file">
     <p class="label l1">File 0/4 · Classification: none exists</p>
-    <h1 class="display l2">Location index:<br>null entry</h1>
+    <h1 class="display l2" aria-label="Location index: null entry"><i class="mk">Location index:<br>null entry</i></h1>
     <p class="body l3">This record was never filed.<br>You are reading it anyway.</p>
     <div class="skin l4" role="group" aria-label="Subject"><span class="label">Subject</span>
       <button data-skin="white" aria-pressed="true"><i class="sw"></i>Bone</button>
@@ -23,6 +23,7 @@
     <button id="enter" class="btn l4" disabled>Loading</button>
     <p class="hint l5">Press any key. Headphones on.</p>
   </div>
+  <p class="plate" aria-hidden="true">location index null entry<br>this record was never filed<br>one line is open 0 1 2 3 5 8<br>something reached back<br>you are reading it anyway<br>do not stand in the light</p>
   <footer class="meta l5">
     <span>RA <i class="redact" style="width:72px"></i></span>
     <span>DEC <i class="redact" style="width:56px"></i></span>
@@ -33,14 +34,17 @@
 </section>
 
 <div id="hud" aria-live="polite">
+  <div class="reseau" aria-hidden="true"></div>
   <header class="mark"><span class="glyph"></span><span class="wm">VOID<b>:</b> L.I.N.E</span></header>
   <div id="tx" class="tx"><i></i><span></span><i></i></div>
   <dl class="readouts">
     <div><dt id="r-k1">Dist</dt><dd id="r-v1">—</dd></div>
     <div><dt>Alt</dt><dd id="r-v2">—</dd></div>
-    <div><dt>Signal</dt><dd id="r-v3">—</dd></div>
+    <div><dt id="r-k3">Signal</dt><dd id="r-v3">—</dd></div>
   </dl>
-  <div id="beacon" aria-hidden="true"><i></i><span></span></div>
+  <div id="gauge" aria-hidden="true"><i></i><b></b></div>
+  <div id="sight" aria-hidden="true"><i></i><i></i></div>
+  <div id="beacon" aria-hidden="true"><i><svg viewBox="0 0 40 34"><path d="M3 4 37 2.5M36 3 20.5 32M20 31 4 3M1.5 5.5 39 5M38 1.5 19 33.5M21.5 33 2 1M6 2 34 6M34.5 5 21 28"/></svg></i><span></span></div>
   <div id="prompt" class="prompt"></div>
   <div id="help" class="help"></div>
 </div>
@@ -51,6 +55,7 @@
   <p class="e1">You were not supposed to be here.</p>
   <p class="e2">Neither were they.</p>
   <div class="e3"><span class="glyph"></span><p class="label">File closed</p><p class="wm">VOID<b>:</b> L.I.N.E</p>
+    <button id="walkout" class="btn">Walk back out</button>
     <button id="again" class="btn">Return to the void</button></div>
 </section>
 
@@ -65,6 +70,9 @@
     <div><dt>Q</dt><dd>Call the ship to you</dd></div>
     <div><dt>E</dt><dd>Board · leave the ship</dd></div>
     <div><dt>Space · C</dt><dd>In the ship: rise · sink</dd></div>
+    <div><dt>Click · X</dt><dd>In the ship: fire</dd></div>
+    <div><dt>F</dt><dd>In the ship: unmake it</dd></div>
+    <div><dt>E inside</dt><dd>Cut a way out</dd></div>
     <div><dt>H</dt><dd>Hint: where the opening is</dd></div>
   </dl>
   <button id="resume" class="btn">Resume</button>

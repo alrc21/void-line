@@ -7,6 +7,7 @@
     "build": "vite build",
     "preview": "vite preview",
     "model": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/build.py",
+    "ship": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/ship.py",
     "avatar": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/avatar.py",
     "figures": "/Applications/Blender.app/Contents/MacOS/Blender -b -P blender/figures.py",
     "play": "node verify/play.mjs",

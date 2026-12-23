@@ -60,11 +60,70 @@ function dissolvable(m) {
   return m;
 }
 
-const SKIN = {
-  // bone white, matte, carved: the light reads the facets
-  white: () => dissolvable(new THREE.MeshStandardMaterial({ color: 0xe9e6df, roughness: 0.72, metalness: 0, flatShading: true })),
-  // obsidian: dark glass crumpled into facets, a thread of violet in the cracks
-  black: () => dissolvable(new THREE.MeshPhysicalMaterial({ color: 0x0b0b10, roughness: 0.38, metalness: 0.1, clearcoat: 0.7, clearcoatRoughness: 0.3, flatShading: true, envMapIntensity: 0.9, sheen: 0.6, sheenColor: new THREE.Color(0x4a3d7a), sheenRoughness: 0.4 })),
+// ── the suit ── one material: the vertex colour says what each point is made of (blender/avatar.py).
+// uKind 0 = bone (canvas, chalk enamel), 1 = obsidian (tar cloth, black glass). uWet: the portal's light finds the skin.
+const SUIT_HEAD = /* glsl */`
+varying vec3 vMat; uniform float uKind;
+float sN(vec3 p){ return dNoise(p); }
+float mCloth, mRub, mShell, mSkin, mAO, mLamp, mChip, mWeave, mDirt;
+`;
+const SUIT_COLOR = /* glsl */`
+{
+  mAO = vMat.g; mLamp = vMat.b;
+  mShell = smoothstep(.72, .9, vMat.r); mSkin = smoothstep(.12, .2, vMat.r) * (1. - smoothstep(.3, .4, vMat.r)); mRub = smoothstep(.36, .46, vMat.r) * (1. - smoothstep(.6, .72, vMat.r)); mCloth = 1. - max(max(mShell, mSkin), mRub);
+  float big = sN(vRest * 6.) , mid = sN(vRest * 23.), fine = sN(vRest * 90.);
+  vec3 q = vRest * 420.; mWeave = .5 + .25 * (sin(q.x + q.z * .3) + sin(q.y));                    // a coarse canvas
+  float low = smoothstep(.55, .0, vRest.y);                                                         // it has walked a long way
+  mDirt = clamp(smoothstep(.42, .75, big * .6 + mid * .4) * .7 + low * .8 + (1. - mAO) * .55, 0., 1.);
+  mChip = mShell * smoothstep(.60, .635, fine * .56 + mid * .30 + low * .10 + (1. - mAO) * .10);
+  vec3 cloth = mix(vec3(.50, .475, .42), vec3(.022, .022, .026), uKind) * (.80 + .4 * mWeave * (1. - uKind * .4));
+  vec3 rub = mix(vec3(.030, .029, .028), vec3(.012), uKind);
+  vec3 shell = mix(vec3(.66, .635, .58), vec3(.018, .018, .022), uKind);
+  vec3 skin = mix(vec3(.60, .56, .50), vec3(.016, .014, .016), uKind);
+  shell = mix(shell, mix(vec3(.075, .068, .06), vec3(.16, .15, .14), uKind), mChip);
+  vec3 c = cloth * mCloth + rub * mRub + shell * mShell + skin * mSkin;
+  c = mix(c, c * mix(vec3(.42, .36, .29), vec3(1.9, 1.7, 1.4), uKind) , mDirt * (1. - mSkin * .7) * .75);
+  diffuseColor.rgb = c * (.35 + .65 * mAO);
+}`;
+function suit(kind) {
+  const m = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 1, metalness: 0 });
+  m.onBeforeCompile = (s) => {
+    s.uniforms.uDissolve = DISSOLVE; s.uniforms.uKind = { value: kind };
+    s.vertexShader = 'attribute vec3 aRest;\nattribute vec3 aMat;\nvarying vec3 vRest;\nvarying vec3 vMat;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = aRest; vMat = aMat;');
+    s.fragmentShader = D_HEAD + SUIT_HEAD + s.fragmentShader
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + D_CUT)
+      .replace('#include <map_fragment>', '#include <map_fragment>\n' + SUIT_COLOR)
+      .replace('#include <roughnessmap_fragment>', '#include <roughnessmap_fragment>\nroughnessFactor = mCloth * mix(.95, .82, uKind) + mRub * .52 + mShell * mix(.42, .20, uKind) + mSkin * mix(.58, .17, uKind); roughnessFactor = clamp(roughnessFactor + mDirt * .22 + mChip * .2, .08, 1.);')
+      .replace('#include <normal_fragment_maps>', `#include <normal_fragment_maps>
+{ // weave, pores, dents: bumps from the same rest-pose noise, faded with distance
+  float fd = 1. - smoothstep(.0015, .008, length(fwidth(vRest)));
+  float hb = sN(vRest * 70.) * .0022 * (mCloth + mSkin * .35) + mWeave * .0006 * mCloth * fd + sN(vRest * 14.) * .006 * mCloth - mChip * .0012;
+  vec3 dx = dFdx(-vViewPosition), dy = dFdy(-vViewPosition); vec3 r1 = cross(dy, normal), r2 = cross(normal, dx); float det = dot(dx, r1);
+  normal = normalize(abs(det) * normal - sign(det) * (dFdx(hb) * r1 + dFdy(hb) * r2));
+}`)
+      .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += vec3(1.5, .13, .07) * mLamp;')
+      .replace('#include <dithering_fragment>', D_GLOW + '#include <dithering_fragment>');
+  };
+  m.customProgramCacheKey = () => 'void-suit';
+  return m;
+}
+const SKIN = { white: () => suit(0), black: () => suit(1) };
+// the dome: old glass. You see it at its edge, and where the light catches; the face is behind it.
+const domeMaterial = () => {
+  const m = new THREE.MeshPhysicalMaterial({ color: 0x0a0c0d, roughness: 0.06, metalness: 0, specularIntensity: 0.35, transparent: true, depthWrite: false, envMapIntensity: 1.6, side: THREE.FrontSide });
+  m.onBeforeCompile = (s) => {
+    s.uniforms.uDissolve = DISSOLVE;
+    s.vertexShader = 'attribute vec3 aRest;\nvarying vec3 vRest;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nvRest = aRest;');
+    s.fragmentShader = D_HEAD + s.fragmentShader
+      .replace('#include <clipping_planes_fragment>', '#include <clipping_planes_fragment>\n' + D_CUT)
+      .replace('#include <opaque_fragment>', `float fz = pow(1. - abs(dot(normal, normalize(vViewPosition))), 3.);
+float smear = smoothstep(.45, .8, dNoise(vRest * vec3(14., 5., 14.))) * .05;
+diffuseColor.a = clamp(.10 + fz * .85 + smear + dot(outgoingLight, vec3(.33)) * .9, 0., 1.);
+#include <opaque_fragment>`)
+      .replace('#include <dithering_fragment>', D_GLOW + '#include <dithering_fragment>');
+  };
+  m.customProgramCacheKey = () => 'void-dome';
+  return m;
 };
 export const skinMaterial = (kind) => SKIN[kind]();
 
@@ -100,12 +159,17 @@ export function makeHumanoid(mat, visorMat) {
   body.traverse((o) => {
     if (o.isMesh) { o.material = mat; seg[o.name] = o; }
   });
-  // a visor: a single red slit across the mask
-  visorMat ??= dissolvable(new THREE.MeshBasicMaterial({ color: new THREE.Color(6, 1.6, 1.2) }));
+  for (const o of Object.values(seg)) { // the colour attribute is ours, not a tint
+    const g = o.geometry; o.castShadow = o.receiveShadow = true;
+    if (g.attributes.color) { g.setAttribute('aMat', g.attributes.color); g.deleteAttribute('color'); }
+  }
+  // the dome over the head, seated in the collar (kept under its old name: main.js leaves its material alone)
   const hb = (seg.head.geometry.boundingBox ?? (seg.head.geometry.computeBoundingBox(), seg.head.geometry.boundingBox));
-  const visor = new THREE.Mesh(new THREE.BoxGeometry((hb.max.x - hb.min.x) * 0.62, 0.008, 0.012), visorMat);
-  // across the eyes, sunk into the face's front plane (the face looks down -Z)
-  visor.position.set((hb.min.x + hb.max.x) / 2, hb.min.y + (hb.max.y - hb.min.y) * 0.6, hb.min.z + 0.035);
+  const visor = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28, 0, Math.PI * 2, 0, Math.PI * 0.78), visorMat ?? domeMaterial());
+  visor.scale.set(0.152, 0.192, 0.160);
+  visor.geometry.scale(0.152, 0.192, 0.160); visor.scale.set(1, 1, 1);
+  visor.position.set((hb.min.x + hb.max.x) / 2, hb.max.y - 0.155, (hb.min.z + hb.max.z) / 2 + 0.004);
+  visor.renderOrder = 3;
   seg.head.add(visor);
 
   // the driver rig, turned to face -Z like the body
@@ -566,6 +630,7 @@ export function makeHumanoid(mat, visorMat) {
     // 0 solid → 1 gone (one uniform: both skins and the visor)
     dissolve(k) { DISSOLVE.value = k; },
     // world position of a hand's palm
+    headWorld(out = new THREE.Vector3()) { root.updateWorldMatrix(true, false); return root.localToWorld(out.copy(jp[iHead])); }, // the joint, under the skull
     handWorld(side, out = new THREE.Vector3()) {
       const h = seg['hand' + side];
       h.updateWorldMatrix(true, false);

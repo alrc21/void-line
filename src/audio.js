@@ -1,4 +1,6 @@
-// All sound is synthesised: no files. Outside: a low drone, air, the ship. Inside: paper, pen, a few chords.
+// Nearly all sound is synthesised. Outside: a low drone, air, the ship. Inside: paper, pen, a few chords.
+// Eight short recordings do what synthesis does badly: ceramic, stone, a sheet torn (inlined: the host serves no files).
+const FILES = import.meta.glob('./sounds/*.mp3', { query: '?inline', eager: true, import: 'default' });
 export function makeAudio() {
   const ctx = new (window.AudioContext || window.webkitAudioContext)();
   const now = () => ctx.currentTime;
@@ -33,6 +35,20 @@ export function makeAudio() {
   const osc = (type, f, g, dest) => { const o = ctx.createOscillator(); o.type = type; o.frequency.value = f; const gg = ctx.createGain(); gg.gain.value = g; o.connect(gg).connect(dest); o.start(); return { o, g: gg }; };
   const lfo = (rate, depth, param) => { const o = ctx.createOscillator(); o.frequency.value = rate; const g = ctx.createGain(); g.gain.value = depth; o.connect(g).connect(param); o.start(); };
   const filt = (type, f, q = 0.7) => { const b = ctx.createBiquadFilter(); b.type = type; b.frequency.value = f; b.Q.value = q; return b; };
+
+  const clips = {};
+  for (const [path, uri] of Object.entries(FILES)) {
+    const bin = atob(uri.slice(uri.indexOf(',') + 1)), a = new Uint8Array(bin.length);
+    for (let i = 0; i < a.length; i++) a[i] = bin.charCodeAt(i);
+    window.__clips = () => Object.keys(clips).length;  // verify/sandbox.mjs
+    ctx.decodeAudioData(a.buffer).then((b) => { clips[path.match(/(\w+)\.mp3/)[1]] = b; }, () => {}); // without it there is still the synth under it
+  }
+  const clip = (name, { g = 0.5, rate = 1, lp = 20000, pan = 0, dest = bus } = {}) => {
+    if (!clips[name]) return;
+    const s = ctx.createBufferSource(), f = filt('lowpass', lp), G = ctx.createGain(), P = ctx.createStereoPanner();
+    s.buffer = clips[name]; s.playbackRate.value = rate; G.gain.value = g; P.pan.value = pan;
+    s.connect(f).connect(G).connect(P).connect(dest); s.start();
+  };
 
   // ── exterior bed
   const ext = ctx.createGain();
@@ -69,6 +85,14 @@ export function makeAudio() {
   const liftG = ctx.createGain(); liftG.gain.value = 0; liftG.connect(bus);
   const liftF = filt('lowpass', 2200); liftF.connect(liftG);
   for (const f of [440, 659.25, 880.6]) osc('sine', f, 0.05, liftF);
+
+  // the portal's hold: mains hum that beats against itself, and something small going round the head
+  const humG = ctx.createGain(); humG.gain.value = 0; humG.connect(bus);
+  const humF = filt('lowpass', 240, 3); humF.connect(humG);
+  osc('sawtooth', 50, 0.20, humF); osc('sawtooth', 50.7, 0.20, humF); osc('square', 100.4, 0.05, humF);
+  const bzP = ctx.createStereoPanner(), bzG = ctx.createGain(), bz = filt('bandpass', 2600, 9);
+  bzG.gain.value = 0; noise().connect(bz).connect(bzG).connect(bzP).connect(humG);
+  lfo(2.4, 0.9, bzP.pan); lfo(17, 0.55, bzG.gain); lfo(0.6, 900, bz.frequency);
 
   // ── interior bed
   const inn = ctx.createGain();
@@ -221,7 +245,57 @@ export function makeAudio() {
       s.connect(f).connect(g).connect(bus); s.start(t0, Math.random() * 2, 2);
     },
     braam() { const f = env([41.2, 55, 82.4, 110, 164.8], { type: 'sawtooth', a: 1.6, d: 6, g: 0.07, lp: 120 }); f.frequency.linearRampToValueAtTime(900, now() + 2.2); f.frequency.linearRampToValueAtTime(200, now() + 7); },
-    sweep() {
+    // the guns: dry, short, one barrel a hair lower than the other
+    shot(i) { clip('shot' + (i & 1), { g: 0.20, rate: 0.96 + Math.random() * 0.08, pan: i ? 0.18 : -0.18 }); this.boom(0.10, 62, 0.16); },
+    // where it lands, as far away as it is
+    strike(dist, slab) {
+      const near = Math.max(0.05, 1 - dist / 900);
+      setTimeout(() => { clip('strike' + (Math.random() < 0.5 ? 0 : 1), { g: 0.42 * near * near, rate: (slab ? 0.8 : 0.62) + Math.random() * 0.2, lp: 700 + 9000 * near * near }); }, Math.min(dist / 1.2, 500));
+    },
+    // the ship comes apart: a hole in the sound, the blow, then ceramic and glass for a long time
+    wreck() {
+      const t0 = now(), g = ext.gain;
+      g.cancelScheduledValues(t0); g.setValueAtTime(0.05, t0); g.linearRampToValueAtTime(1, t0 + 7);
+      this.boom(0.95, 34, 2.8); this.boom(0.5, 72, 0.5);
+      clip('wreck', { g: 0.95, rate: 0.82 }); clip('wreck', { g: 0.35, rate: 0.41, lp: 900 });
+      env([1244.5, 1318.5, 1864.7, 2489], { a: 0.02, d: 6, g: 0.012, lp: 5000 });
+      env([36.7, 38.9, 55], { type: 'sawtooth', a: 0.4, d: 7, g: 0.07, lp: 150 });
+    },
+    hull(k) { clip('hull', { g: 0.25 + k * 0.4, rate: 0.85 + Math.random() * 0.15 }); },
+    // what is left of it, burning: one pop at a time
+    crackle(k) {
+      const s = ctx.createBufferSource(), f = filt('bandpass', 700 + Math.random() * 3800, 2.5), G = ctx.createGain(), P = ctx.createStereoPanner(), t0 = now(), d = 0.008 + Math.random() * 0.05;
+      s.buffer = noiseBuf; P.pan.value = 0.25 + Math.random() * 0.3; G.gain.setValueAtTime(k * (0.1 + Math.random() * 0.5), t0); G.gain.exponentialRampToValueAtTime(1e-4, t0 + d);
+      s.connect(f).connect(G).connect(P).connect(bus); s.start(t0, Math.random() * 3.5, d + 0.02);
+    },
+    // the portal: how tight it holds (every frame), one front of light going through you, the last of the way in
+    hum(k) { if (Math.abs(k - (this._hum ?? 0)) < 0.004) return; this._hum = k; humG.gain.setTargetAtTime(k * 0.42, now(), 0.12); humF.frequency.setTargetAtTime(160 + k * k * 1400, now(), 0.2); bzG.gain.setTargetAtTime(k * k * 0.6, now(), 0.2); },
+    front(k) {
+      clip('front', { g: 0.35 + k * 0.6, rate: 0.86 + Math.random() * 0.1 });
+      this.boom(0.35 + k * 0.5, 40, 1.1);
+      env([46.2, 49, 69.3, 98], { type: 'sawtooth', a: 0.05, d: 2.4, g: 0.05 * k, lp: 420 });
+    },
+    throat() {
+      const f = env([55, 58.3, 82.4, 87.3, 116.5], { type: 'sawtooth', a: 4.6, d: 1.2, g: 0.075, lp: 110 });
+      f.frequency.exponentialRampToValueAtTime(3200, now() + 5);
+      for (const t of [0, 1150, 2300, 3300, 4100]) setTimeout(() => this.boom(0.4 + t / 12000, 38, 0.9), t);
+    },
+    // the way out: three strokes, and the sheet gives
+    cut() { [0, 150, 290].forEach((t) => setTimeout(() => { penG.gain.setTargetAtTime(0.16, now(), 0.01); penG.gain.setTargetAtTime(0, now() + 0.10, 0.02); }, t)); setTimeout(() => { clip('tear', { g: 0.8, rate: 0.6, dest: inn }); clip('tear', { g: 0.5, rate: 0.35, lp: 1500, dest: inn }); this.boom(0.3, 44, 1.2); }, 430); },
+    // and outside again: the air of a very large place
+    exhale() {
+      const f = filt('lowpass', 1800, 0.6), g = ctx.createGain(), s = noise(), t0 = now();
+      s.connect(f).connect(g).connect(bus); g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.32, t0 + 0.35); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 5);
+      f.frequency.exponentialRampToValueAtTime(140, t0 + 4.5); s.stop(t0 + 5.2);
+      env([55, 82.4, 110, 164.8], { type: 'sawtooth', a: 1.2, d: 6, g: 0.045, lp: 260 });
+    },
+    sweep(back = false) {
+      if (back) { // drawn through the tear
+        const f = filt('bandpass', 5000, 2.4), g = ctx.createGain(), s = noise(), t0 = now();
+        s.connect(f).connect(g).connect(bus); f.frequency.exponentialRampToValueAtTime(120, t0 + 1.4);
+        g.gain.setValueAtTime(0.0001, t0); g.gain.exponentialRampToValueAtTime(0.3, t0 + 1.1); g.gain.linearRampToValueAtTime(0, t0 + 1.45); s.stop(t0 + 1.6);
+        return;
+      }
       const f = filt('bandpass', 200, 3); const g = ctx.createGain(); g.gain.value = 0;
       const s = noise(); s.connect(f).connect(g).connect(bus);
       const t0 = now();
@@ -285,7 +359,7 @@ export function makeAudio() {
       env([1318.5, 1760, 2349], { type: 'sine', a: 0.01, d: 1.5 + k * 2, g: 0.012 + k * 0.02, lp: 6000 });
     },
     end() { this.chord(4); ramp(master.gain, 0.6, 8); },
-    reset() { ramp(master.gain, 0.9, 2); this.exterior(); cut(); },
+    reset() { ramp(master.gain, 0.9, 2); this.hum(0); this.exterior(); cut(); },
     hold(on) { if (on) ctx.suspend(); else ctx.resume(); },
     // ── the second ending: its own line to the speakers, so the world can go silent underneath it
     unmake() { cut(); col.seed(); },

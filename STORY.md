@@ -29,11 +29,17 @@ Landing: a hard fall leaves a hollow in the stone (a dark bowl, a lip that catch
 The hull meets stone: glancing, it slides; hit hard, it bounces, rings on its springs, throws sparks and a hollow into the face.
 The subject: a head taller than a man, slow to start and slow to stop, every footfall reaches the camera. Space jumps (the top of the arc hangs, the fall is fast).
 W into any wall climbs it hand over hand, the body surging on each pull; Shift leaps up the stone; over the top it pulls itself up. The 130 m band of the line can be climbed.
-The ship: a triangular brilliant set in a dark chrome frame, six bladed legs, a red core in two gyroscope rings. Heavy: thrust follows the hull,
-the hull turns slowly, it banks into turns. Shift + W transforms it: the hull stretches into a dart, the legs stream out behind, two fins open,
-three containment rings slide out of the nozzle and a fusion torch lights (white core, red sheath, shock diamonds).
+The ship: somebody's machine, and it has been used. White enamel over exposed mechanics, an egg of dark tinted glass with a cockpit in it, a blue-grey saddle,
+two pods on dampers, drive rings, small warnings painted in a script nobody reads. The enamel is chipped to the metal where hands and stone have been.
+Heavy: thrust follows the hull, the hull turns slowly, it banks into turns. Shift + W opens the drive.
+Breaking it: a slow hit scrapes it (`HULL nn %` replaces the signal, it smokes, it throws sparks). Flat out into stone, or into anything that drifts, it comes apart:
+time thickens, the camera lets go, the pieces leave. Then you are on your knees on the nearest ledge with what is left burning beside you. `VESSEL LOST. YOU WERE NOT`. `Q` calls another.
+Guns: `CLICK` or `X`. Two thin tracers, one barrel then the other. They mark the stone and crack what drifts; the structure does not care. Only `F` unmakes it.
 The opening: a lit triangle on the terrace at the line's level, a tunnel of moving lines. You can land anywhere on the structure,
 walk its terraces and slopes, and you go in on foot (the ship can also fly in).
+The throat: it breathes. Every few seconds a front of light runs up from the end, blue on one side and orange on the other; it hits the body, shoves it back and takes a little of it along
+(`DO NOT STAND IN THE LIGHT`). The deeper you go the more of that light winds itself round your head, bead by bead. At the end the camera comes round to the side of the face:
+rows of dots, one band burning across the eyes with its spectrum stood on end, the head dragging streaks behind it. Then the page.
 Boot: choose the subject, `BONE` (white faceted mannequin) or `OBSIDIAN` (black crumpled glass).
 
 ## Interior — four chapters, then the end
@@ -44,14 +50,19 @@ Chapter card: label `FILE n OF 4`, title in display uppercase, one sentence; pap
 4. `HELD` — They built the structure around that moment, so it would never end.
 Each drawing is a sculpture you can walk round; a small white triangle on the floor marks where it was composed from.
 Stand on it and the view settles into that framing (`AS IT WAS DRAWN`).
+The way out: the opening you came by stays torn open behind you, and `E` cuts another wherever you are (`A WAY OUT, UNLISTED`). Walk through it and you come out of the mouth of the structure,
+the light letting go of the head a row at a time, and the ship is standing on the terrace. `RETURNED. NOT ON RECORD`. You can go back in.
 END — the last hand comes down. `YOU WERE NOT SUPPOSED TO BE HERE.` / `NEITHER WERE THEY.` written over the drawing →
-red ballpoint strokes flood the page → black strokes bury it → on black: `FILE CLOSED` → wordmark → `RETURN TO THE VOID`
+red ballpoint strokes flood the page → black strokes bury it → on black: `FILE CLOSED` → wordmark → `WALK BACK OUT` (to the terrace, the world as you left it) or `RETURN TO THE VOID` (from the start)
 
 ## Look
 Outside: almost nothing. Old found footage (gate weave, flicker, halation, a drifting light leak, dust, a scratch now and then),
-black void, a dark crystal structure 1 km tall, one red-white line, a ship that is a cut crystal in a dark chrome setting on six bladed legs.
+a small hard star in lit dust, a cast structure 1 km tall that keeps half the sky in its shadow, other shapes too far off to be sure of, blocks adrift, one red-white line, and a white machine that does not belong.
 Inside: everything turns into a ballpoint drawing — paper white, blue hatching, red figures.
 UI: our own type, Void Display (THE LINE cut through every letter) and Void Text (wide Archivo cut), uppercase labels with tracking, hairlines, no boxes, no icons, no monospace.
+And Void Marks: the writing this was found in. It is a real cipher, not decoration: each letter is its number in binary, notched down a stem (a vowel has two stems), each figure is a tally, nought is an empty triangle.
+Everything on screen was in marks first: titles and transmissions turn into English from the left as they are read, and each readout keeps the original under the translation. `type/marks.py` draws it.
+The frame has surveyor's crosses, a gauge for the angle of the head, ink that did not register, a torn strip of paper for the chapter card.
 
 ## The other ending — NULL ENTRY
 From the ship, with the structure in the sights: `F — UNMAKE`. A seed of collapsed matter leaves the nose (a bead that bends the light around it)

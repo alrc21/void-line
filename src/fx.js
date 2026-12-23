@@ -153,7 +153,7 @@ export function makeFX(scene) {
   // ── craters ──
   const craters = [];
   const cGeo = new THREE.PlaneGeometry(1.7 * 2, 1.7 * 2);
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 26; i++) { // the guns use them too
     const m = new THREE.Mesh(cGeo, new THREE.ShaderMaterial({
       uniforms: { uAge: { value: 99 }, uK: { value: 0 }, uSeed: { value: i * 7.13 } }, vertexShader: CRATER_VERT, fragmentShader: CRATER_FRAG,
       transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,

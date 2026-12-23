@@ -1,163 +1,184 @@
-// Full run with real input: boot → intro → walk → board → lift off (the floor goes) → land on the gate terrace
-// → leave the ship → walk off an edge and come back → walk into the opening → inside → chapters → a mark
-// → the end floods → return.
+// The whole game with real input, in parts that run side by side, each in its own page: node verify/play.mjs [part...]
+// Every wait is for something to be true, with a limit, so a slow machine changes the time and not the result.
 import { chromium } from 'playwright';
+const URL_ = process.env.URL || 'http://localhost:5199/', OUT = process.env.OUT || 'verify';
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--autoplay-policy=no-user-gesture-required'] });
-const p = await b.newPage({ viewport: { width: 1728, height: 1000 }, deviceScaleFactor: 1 });
-// hitches: any frame over 50 ms after the boot card, with the mode it happened in
-await p.addInitScript(() => { window.__hitch = []; let last = 0; const f = (t) => { if (last && t - last > 50 && window.__S && __S.mode !== 'boot') __hitch.push(`${__S.mode} ${Math.round(t - last)}ms`); last = t; requestAnimationFrame(f); }; requestAnimationFrame(f); });
-// the audio clock, to see that Esc stops the collapse's sound with the picture
-await p.addInitScript(() => { const A = window.AudioContext; window.__ac = []; window.AudioContext = class extends A { constructor(...a) { super(...a); __ac.push(this); } }; });
-const errs = [];
-p.on('console', m => m.type() === 'error' && !m.text().includes('404') && errs.push(m.text()));
-p.on('pageerror', e => errs.push(e.message));
-const S = (f, a) => p.evaluate(f, a);
-const fails = [];
-const expect = (ok, what) => { console.log(ok ? '  ok  ' : '  FAIL', what); if (!ok) fails.push(what); };
-const log = async (label) => console.log(label.padEnd(26), await S(() => JSON.stringify({ m: __S.mode, p: __S.pos.toArray().map(Math.round), sh: __S.sh.pos.toArray().map(Math.round), land: +__S.sh.land.toFixed(2), crumble: +__S.crumbleT.toFixed(1), ch: __S.chapter })));
-const hold = async (keys, ms) => { for (const k of keys) await p.keyboard.down(k); await p.waitForTimeout(ms); for (const k of keys) await p.keyboard.up(k); };
-const MOUTH = [173, 708, 173], OUT = [Math.SQRT1_2, 0, Math.SQRT1_2]; // the gate, world space
-const at = (d, dy = 0) => MOUTH.map((v, i) => v + OUT[i] * d + (i === 1 ? dy : 0));
+const MOUTH = [173, 708, 173], D = Math.SQRT1_2; // the gate, world space
+const at = (d, dy = 0) => [MOUTH[0] + D * d, MOUTH[1] + dy, MOUTH[2] + D * d];
 
-await p.goto(process.env.URL || 'http://localhost:5199/');
-await p.waitForFunction(() => !document.querySelector('#enter').disabled, null, { timeout: 30000 });
-await p.waitForTimeout(3200);
-await p.click('[data-skin="black"]');
-await p.click('#enter');
-await p.waitForTimeout(2500); await p.keyboard.press('KeyW'); // skip intro
-await p.waitForTimeout(1500); await log('after intro');
-expect(await S(() => __S.mode) === 'walk', 'walking after the intro');
-expect(await S(() => __S.skin) === 'black', 'obsidian subject chosen');
-// face the ship and walk until the prompt comes (a heavy walk: it takes a few seconds)
-await S(() => { const y = Math.atan2(-(__S.sh.pos.x - __S.pos.x), -(__S.sh.pos.z - __S.pos.z)); __S.yaw = __S.yawT = y; });
-await p.keyboard.down('KeyW');
-await p.waitForFunction(() => document.querySelector('#prompt').textContent.includes('Board'), null, { timeout: 12000 }).catch(() => {});
-await p.keyboard.up('KeyW'); await p.waitForTimeout(900); await log('walked');
-expect((await S(() => document.querySelector('#prompt').textContent)).includes('Board'), 'board prompt near the ship');
-// Q: the shard is thrown and the ship assembles where it lands, ahead of you
-await p.keyboard.press('KeyQ'); await p.waitForTimeout(3600);
-expect(await S(() => __S.sh.mat === 1 && Math.hypot(__S.sh.pos.x - __S.pos.x, __S.sh.pos.z - __S.pos.z) < 16), 'Q calls the ship in front of you');
-await p.screenshot({ path: 'verify/play-1-called.png' });
-await p.keyboard.press('KeyE'); await p.waitForTimeout(400);
-expect(await S(() => __S.mode) === 'board', 'boarding: the body comes apart into the ship');
-await p.waitForTimeout(1900); await p.screenshot({ path: 'verify/play-1-board.png' });
-await p.waitForFunction(() => __S.mode === 'ship', null, { timeout: 8000 }).catch(() => {});
-expect(await S(() => __S.mode) === 'ship', 'boarded: one with the ship');
-console.log('  board took', await S(() => __S.actT.toFixed(1)), 's');
-await hold(['Space'], 2200); await log('rose');
-await p.keyboard.press('KeyH'); await p.waitForTimeout(300);
-expect(await S(() => document.querySelector('#beacon').classList.contains('on')), 'H shows the hint mark toward the opening');
-expect(await S(() => __S.crumbleT) >= 0, 'the floor crumbles on take-off');
-await p.screenshot({ path: 'verify/play-1-crumble.png' });
-// the transform: Shift + W opens the drive
-await hold(['KeyW', 'ShiftLeft'], 1600);
-expect(await S(() => __S.sh.boost > 0.9 && __S.sh.vel.length() > 60), 'Shift + W transforms the ship and it runs');
-await p.screenshot({ path: 'verify/play-1-boost.png' });
-// fly over to the gate terrace and let go: it settles on its own
-await S(([x, y, z]) => { __S.sh.pos.set(x, y, z); __S.sh.vel.set(0, 0, 0); __S.yaw = __S.yawT = Math.PI / 4; __S.pitch = __S.pitchT = 0; }, at(30, 4));
-await p.waitForTimeout(3500); await log('settled on the terrace');
-expect(await S(() => __S.sh.land) > 0.92, 'landed on the terrace');
-await p.keyboard.press('KeyE'); await p.waitForTimeout(400);
-expect(await S(() => __S.mode) === 'leave', 'leaving: it re-forms beside the hull');
-await p.waitForTimeout(1200); await p.screenshot({ path: 'verify/play-2-leave.png' });
-await p.waitForTimeout(3800); await log('left the ship');
-expect(await S(() => __S.mode === 'walk' && Math.abs(__S.pos.y - 708) < 0.6), 'standing on the terrace');
-await p.screenshot({ path: 'verify/play-2-terrace.png' });
-// jump: off the ground and back down with weight
-await p.keyboard.press('Space'); await p.waitForTimeout(350);
-expect(await S(() => !__S.grounded && __S.pos.y > 708.8), 'Space jumps');
-await p.waitForTimeout(1600);
-expect(await S(() => __S.grounded && Math.abs(__S.pos.y - 708) < 0.6), 'lands again');
-// step into the void: fall, fade, come back where you last stood
-const safe = await S(() => __S.pos.toArray());
-await S(([x, y, z]) => { __S.pos.set(x, y, z); __S.grounded = false; }, at(260)); // a step out into nothing
-await p.waitForTimeout(4000); await log('after the fall');
-expect(await S(([x, , z]) => Math.hypot(__S.pos.x - x, __S.pos.z - z) < 60 && __S.pos.y > 700, safe), 'recovered onto the structure after falling');
-// climb: W into the band of the line goes up the wall, Space lets go
-await S(() => { __S.pos.set(48, 882, 48); __S.vel.set(0, 0, 0); __S.yaw = __S.yawT = Math.PI / 4; __S.facing = Math.PI / 4; __S.grounded = true; });
-await hold(['KeyW'], 4000);
-expect(await S(() => __S.climb && __S.pos.y > 885), 'W at a wall climbs it');
-await p.screenshot({ path: 'verify/play-3-climb.png' });
-const y0 = await S(() => __S.pos.y);
-await p.keyboard.press('ShiftLeft'); await p.waitForTimeout(1300);
-expect(await S((y) => __S.climb && __S.pos.y > y + 2, y0), 'Shift on a wall leaps up it');
-await p.keyboard.press('Space'); await p.waitForTimeout(300);
-expect(await S(() => !__S.climb), 'Space lets go of the wall');
-// into the opening
-await S(([x, y, z]) => { __S.pos.set(x, y, z); __S.vel.set(0, 0, 0); __S.yaw = __S.yawT = Math.PI / 4; }, at(10));
-await hold(['KeyW', 'ShiftLeft'], 9000); await log('walked into the opening');
-expect(['enter', 'inside'].includes(await S(() => __S.mode)), 'the tunnel takes you in');
-await p.waitForTimeout(3500); await log('after transition');
-expect(await S(() => __S.mode) === 'inside', 'inside the drawing');
-await p.screenshot({ path: 'verify/play-3-inside.png' });
-for (const z of [-30, -75, -125, -172]) { await S((z) => { __S.pos.z = z; }, z); await p.waitForTimeout(900); }
-await log('chapters');
-expect(await S(() => __S.chapter) === 3, 'all four chapters seen');
-await S(() => { __S.pos.set(-0.6, 0, -173); __S.vel.set(0, 0, 0); });
-await p.waitForTimeout(3000);
-expect(await S(() => __S.told.has('mark')), 'a mark gives the designed view');
-await S(() => { __S.pos.set(0, 0, -204); });
-await hold(['KeyW'], 1200); await log('reached the end');
-expect(await S(() => __S.mode) === 'end', 'the end begins');
-await p.waitForTimeout(16000); await p.screenshot({ path: 'verify/play-4-flood.png' });
-await p.waitForTimeout(10000); await p.screenshot({ path: 'verify/play-5-closed.png' });
-expect((await S(() => document.querySelector('#end').className)).includes('s3'), 'file closed card on black');
-await p.click('#again'); await p.waitForTimeout(1500); await log('after return');
-expect(await S(() => __S.mode === 'walk' && __S.crumbleT < 0 && __S.pos.z > 1590), 'back on the floor, which is whole again');
-// the second ending: from the ship, F unmakes the structure; the void; the program fails; NULL ENTRY; return restores the world
-// too close to fire: no prompt
-await S(() => { __S.mode = 'ship'; __S.sh.pos.set(-170, 700, -400); __S.sh.vel.set(0, 0, 0); __S.sh.want = 0; __S.told.add('board');
-  const y = Math.atan2(-(-40 + 170), -(-380 + 400)); __S.yaw = __S.yawT = __S.sh.yaw = y; __S.pitch = __S.pitchT = -0.03; });
-await p.waitForTimeout(1200);
-expect(!(await S(() => document.querySelector('#prompt').textContent)).includes('Unmake'), 'no F from point-blank');
-await S(() => { __S.mode = 'ship'; __S.sh.pos.set(-420, 700, -1250); __S.sh.vel.set(0, 0, 0); __S.sh.want = 0; __S.told.add('board');
-  const y = Math.atan2(-(-40 + 420), -(-380 + 1250)); __S.yaw = __S.yawT = __S.sh.yaw = y; __S.pitch = __S.pitchT = -0.03; });
-await p.waitForTimeout(1500);
-expect((await S(() => document.querySelector('#prompt').textContent)).includes('Unmake'), 'F prompt when the structure is in the sights');
-await p.keyboard.press('KeyF'); await p.waitForTimeout(300);
-expect(await S(() => __S.mode === 'collapse' && !!__S.cl), 'F fires: the collapse takes the ship and the camera');
-await p.waitForTimeout(3500); await log('the hole');
-expect(await S(() => __S.cl.t > 1.15), 'the seed struck: the singularity is open');
-await p.screenshot({ path: 'verify/play-6-hole.png' });
-// Esc mid-collapse: the clock and the sound both stop, and both go on again
-await p.keyboard.press('Escape'); await p.waitForTimeout(200);
-const tp = await S(() => [__S.paused, __S.cl.t, __ac.map((c) => c.state).join()]);
-await p.waitForTimeout(3000);
-const tq = await S(() => [__S.cl.t, __ac.map((c) => c.state).join()]);
-expect(tp[0] && tp[1] === tq[0] && !tq[1].includes('running'), `Esc pauses the collapse, picture and sound (${tp[2]})`);
-await p.keyboard.press('Escape'); await p.waitForTimeout(600);
-expect(await S((t) => !__S.paused && __S.cl.t > t && __ac.some((c) => c.state === 'running'), tq[0]), 'and resumes it');
-await S(() => { __S.cl.t = 1.15 + 9; }); await p.waitForTimeout(800);
-await p.screenshot({ path: 'verify/play-6-implode.png' });
-await S(() => { __S.cl.t = 1.15 + 19.3; }); await p.waitForTimeout(1200); await log('the void');
-expect(await S(() => __S.mode) === 'ship', 'the void: the ship is yours again');
-const yv = await S(() => __S.sh.pos.y);
-await hold(['Space'], 1200);
-expect(await S((y0) => __S.sh.pos.y > y0 + 3, yv), 'it still flies');
-await S(() => { __S.sh.pos.set(0, 620, 0); __S.sh.vel.set(0, 0, 0); }); await p.waitForTimeout(500);
-expect(await S(() => Math.hypot(__S.sh.pos.x, __S.sh.pos.z) < 5), 'nothing is solid: the ship rests where the structure was');
-await p.screenshot({ path: 'verify/play-7-void.png' });
-await S(() => { __S.cl.t = 1.15 + 34; }); await p.waitForTimeout(1500);
-expect(await S(() => document.querySelector('#r-v1').textContent !== '—' || document.querySelector('.readouts dt').textContent !== 'Dist'), 'the program fails: the readouts corrupt');
-await p.screenshot({ path: 'verify/play-7-fail.png' });
-await S(() => { __S.cl.t = 1.15 + 42; }); await p.waitForTimeout(2500);
-expect(await S(() => __S.mode === 'null' && document.querySelector('#end .e1').textContent === 'Nothing exists.'), 'on black: NOTHING EXISTS.');
-await S(() => { __S.cl.t = 1.15 + 51; }); await p.waitForTimeout(2500);
-expect((await S(() => document.querySelector('#end').className)).includes('s3') && (await S(() => document.querySelector('#end .label').textContent)) === 'Null entry', 'the card: NULL ENTRY');
-await p.screenshot({ path: 'verify/play-8-null.png' });
-await p.click('#again'); await p.waitForTimeout(1500); await log('after return');
-expect(await S(() => __S.mode === 'walk' && !__S.cl && __S.crumbleT < 0 && document.querySelector('#end .label').textContent === 'File closed'), 'returned: the world and the old ending restored');
-// the structure is solid again: stand on the gate terrace
-await S(([x, y, z]) => { __S.pos.set(x, y + 0.2, z); __S.vel.set(0, 0, 0); __S.grounded = false; __S.vy = 0; }, at(24));
-await p.waitForTimeout(1500);
-expect(await S(() => __S.grounded && Math.abs(__S.pos.y - 708) < 0.6), 'the structure holds you again');
-// and it can be unmade again
-await S(() => { __S.mode = 'ship'; __S.sh.pos.set(-420, 700, -1250); __S.sh.vel.set(0, 0, 0); __S.sh.want = 0; __S.sh.land = 0;
-  const y = Math.atan2(-(-40 + 420), -(-380 + 1250)); __S.yaw = __S.yawT = __S.sh.yaw = y; __S.pitch = __S.pitchT = -0.03; });
-await p.waitForTimeout(1200); await p.keyboard.press('KeyF'); await p.waitForTimeout(3000);
-expect(await S(() => __S.mode === 'collapse' && __S.cl.t > 1.15), 'a second F after the return opens a second hole');
-await p.screenshot({ path: 'verify/play-9-again.png' });
-console.log('hitches >50 ms:', JSON.stringify(await p.evaluate(() => __hitch)));
-console.log(errs.length ? 'ERRORS:\n' + errs.join('\n') : 'no console errors');
-console.log(fails.length ? `${fails.length} FAILED` : 'all checks passed');
+async function open(name) {
+  const p = await b.newPage({ viewport: { width: 1728, height: 1000 }, deviceScaleFactor: 1 });
+  const t = { p, name, out: [], fails: 0, errs: [] };
+  await p.addInitScript(() => {
+    const A = window.AudioContext; window.__ac = []; window.AudioContext = class extends A { constructor(...a) { super(...a); __ac.push(this); } };
+    // every mode it goes through, in order
+    window.__modes = []; const f = () => { const m = window.__S?.mode; if (m && m !== __modes.at(-1)) __modes.push(m); requestAnimationFrame(f); }; requestAnimationFrame(f);
+  });
+  p.on('console', (m) => m.type() === 'error' && !m.text().includes('404') && t.errs.push(m.text().slice(0, 300)));
+  p.on('pageerror', (e) => t.errs.push(e.message + ' ' + (e.stack?.split('\n')[1] ?? '')));
+  t.S = (f, a) => p.evaluate(f, a);
+  t.ok = (ok, what) => { t.out.push(`  ${ok ? 'ok  ' : 'FAIL'} ${what}`); if (!ok) t.fails++; return ok; };
+  // what comes after depends on it: a part stops at the first one that never comes true
+  t.until = async (what, f, a = null, ms = 15000) => { if (!t.ok(await p.waitForFunction(f, a, { timeout: ms }).then(() => true, () => false), what)) throw new Error('stopped there, in ' + await t.S(() => `${__S.mode} at ${__S.pos.toArray().map(Math.round)} / ship ${__S.sh.pos.toArray().map(Math.round)} v ${__S.sh.vel.length().toFixed(0)}`)); };
+  t.hold = async (keys, ms) => { for (const k of keys) await p.keyboard.down(k); await p.waitForTimeout(ms); for (const k of keys) await p.keyboard.up(k); };
+  t.shot = (n) => p.screenshot({ path: `${OUT}/play-${n}.jpg`, type: 'jpeg', quality: 80 });
+  t.prompt = () => t.S(() => document.querySelector('#prompt').textContent);
+  // state set by hand: standing somewhere / flying somewhere, looking at a point
+  t.stand = (pos, yaw) => t.S(([pos, yaw]) => { __S.mode = 'walk'; __S.walkT = 20; __S.pos.set(...pos); __S.vel.set(0, 0, 0); __S.vy = 0; __S.grounded = true; __S.climb = false; __S.yaw = __S.yawT = __S.facing = yaw; __S.pitch = __S.pitchT = 0; __S.told.add('board'); }, [pos, yaw]);
+  t.fly = (pos, look, vel = 0) => t.S(([pos, look, vel]) => { const s = __S, h = s.sh, dx = look[0] - pos[0], dy = look[1] - pos[1], dz = look[2] - pos[2];
+    s.mode = 'ship'; s.told.add('board'); s.crumbleT = Math.max(s.crumbleT, 30); h.pos.set(...pos); h.want = h.land = 0; h.mat = 1; h.merge = 1; h.boost = 0; s.dmg = 0;
+    s.yaw = s.yawT = h.yaw = Math.atan2(-dx, -dz); s.pitch = s.pitchT = Math.atan2(dy, Math.hypot(dx, dz)); h.vel.set(dx, dy, dz).normalize().multiplyScalar(vel); window.__dbg.hero.root.visible = false; }, [pos, look, vel]);
+  await p.goto(URL_);
+  await p.waitForFunction(() => !document.querySelector('#enter').disabled, null, { timeout: 40000 });
+  await p.waitForTimeout(3200);
+  return t;
+}
+const enter = async (t) => { await t.p.click('#enter'); await t.p.waitForTimeout(1500); await t.p.keyboard.press('KeyW'); await t.until('walking after the intro', () => __S.mode === 'walk'); };
+
+const parts = {
+  // boot → intro → walk → Q → board → lift off (the floor goes) → land on the terrace → leave → jump → fall → climb
+  async start(t) {
+    const { p, S } = t;
+    t.ok((await S(() => document.querySelector('#boot h1').innerText)).toLowerCase().includes('null entry'), 'the title has turned into English');
+    await p.click('[data-skin="black"]'); await enter(t);
+    t.ok(await S(() => __S.skin) === 'black', 'obsidian subject chosen');
+    await S(() => { __S.yaw = __S.yawT = Math.atan2(-(__S.sh.pos.x - __S.pos.x), -(__S.sh.pos.z - __S.pos.z)); });
+    await p.keyboard.down('KeyW'); await t.until('board prompt near the ship', () => document.querySelector('#prompt').textContent.includes('Board'), null, 25000); await p.keyboard.up('KeyW');
+    await p.waitForTimeout(900); await p.keyboard.press('KeyQ');
+    await t.until('Q calls the ship in front of you', () => __S.sh.mat === 1 && __S.callT < 0 && Math.hypot(__S.sh.pos.x - __S.pos.x, __S.sh.pos.z - __S.pos.z) < 16);
+    await p.waitForTimeout(600); await p.keyboard.press('KeyE');
+    await t.until('boarding: the body comes apart into the ship', () => __S.mode === 'board'); await t.until('boarded: one with the ship', () => __S.mode === 'ship');
+    await t.hold(['Space'], 2200);
+    await p.keyboard.press('KeyH'); await t.until('H shows the hint mark toward the opening', () => document.querySelector('#beacon').classList.contains('on'));
+    t.ok(await S(() => __S.crumbleT) >= 0, 'the floor crumbles on take-off'); await t.shot('start-crumble');
+    await p.keyboard.down('KeyW'); await p.keyboard.down('ShiftLeft'); await t.until('Shift + W transforms the ship and it runs', () => __S.sh.boost > 0.9 && __S.sh.vel.length() > 60); await p.keyboard.up('KeyW'); await p.keyboard.up('ShiftLeft');
+    await S(([x, y, z]) => { __S.sh.pos.set(x, y, z); __S.sh.vel.set(0, 0, 0); __S.yaw = __S.yawT = Math.PI / 4; __S.pitch = __S.pitchT = 0; }, at(30, 4));
+    await t.until('landed on the terrace', () => __S.sh.land > 0.92); await p.waitForTimeout(300); await p.keyboard.press('KeyE');
+    await t.until('leaving: it re-forms beside the hull', () => __S.mode === 'leave'); await t.until('standing on the terrace', () => __S.mode === 'walk' && Math.abs(__S.pos.y - 708) < 0.6); await t.shot('start-terrace');
+    await p.waitForTimeout(800); await p.keyboard.press('Space'); await t.until('Space jumps', () => !__S.grounded && __S.pos.y > 708.8, null, 4000); await t.until('lands again', () => __S.grounded && Math.abs(__S.pos.y - 708) < 0.6);
+    const safe = await S(() => __S.pos.toArray());
+    await S(([x, y, z]) => { __S.pos.set(x, y, z); __S.grounded = false; }, at(260));
+    await p.waitForTimeout(1500); await t.until('recovered onto the structure after falling', ([x, , z]) => Math.hypot(__S.pos.x - x, __S.pos.z - z) < 60 && __S.pos.y > 700, safe);
+    await t.stand([48, 882, 48], Math.PI / 4);
+    await p.keyboard.down('KeyW'); await t.until('W at a wall climbs it', () => __S.climb && __S.pos.y > 885); await p.keyboard.up('KeyW');
+    const y0 = await S(() => __S.pos.y); await p.keyboard.press('ShiftLeft'); await t.until('Shift on a wall leaps up it', (y) => __S.climb && __S.pos.y > y + 2, y0, 5000);
+    await p.keyboard.press('Space'); await t.until('Space lets go of the wall', () => !__S.climb, null, 3000);
+  },
+  // the throat: it shoves back, it takes you in; four chapters, a mark
+  async portal(t) {
+    const { p, S } = t; await enter(t);
+    await S(() => { __S.crumbleT = 30; }); await t.stand(at(6), Math.PI / 4);
+    await p.keyboard.down('KeyW'); await p.keyboard.down('ShiftLeft');
+    await t.until('a front of light hits the body and shoves it back', () => __S.fronts > 0, null, 20000); await t.shot('portal-front');
+    await t.until('the light winds itself round the head', () => __S.grip > 0.5, null, 25000); await t.shot('portal-throat');
+    await t.until('the throat takes you', () => __S.mode === 'enter', null, 25000); await p.keyboard.up('KeyW'); await p.keyboard.up('ShiftLeft');
+    await p.waitForTimeout(3600); await t.shot('portal-profile');
+    await t.until('inside the drawing', () => __S.mode === 'inside', null, 9000);
+    t.ok(await S(() => __S.grip === 0 && __dbg.ext.portal.u.uGrip.value === 0), 'and it has let go of you');
+    for (const z of [-30, -75, -125, -172]) { await S((z) => { __S.pos.z = z; }, z); await p.waitForTimeout(700); }
+    t.ok(await S(() => __S.chapter) === 3, 'all four chapters seen');
+    await S(() => { __S.pos.set(-0.6, 0, -173); __S.vel.set(0, 0, 0); }); await t.until('a mark gives the designed view', () => __S.told.has('mark'));
+  },
+  // a way out cut with E, wherever you are; the ship is waiting; and in again
+  async out(t) {
+    const { p, S } = t; await enter(t);
+    await S(() => { __S.crumbleT = 30; }); await t.stand(at(-51), Math.PI / 4); await p.keyboard.down('KeyW'); await t.until('inside', () => __S.mode === 'inside'); await p.keyboard.up('KeyW');
+    await S(() => { __S.reveal = 1; __S.pos.set(4, 0, -150); __S.yaw = __S.yawT = 0.6; __S.vel.set(0, 0, 0); });
+    await p.waitForTimeout(400); t.ok((await t.prompt()).includes('way out'), 'the prompt says there is a way out');
+    await p.keyboard.press('KeyE'); await p.waitForTimeout(1500); await t.shot('portal-door'); t.ok(await S(() => __S.mode) === 'inside', 'E cuts it and leaves the choice to you');
+    await S(() => { __S.yaw = __S.yawT = 0.6; }); await p.keyboard.down('KeyW'); await t.until('walking through it', () => __S.mode === 'exit', null, 12000); await p.keyboard.up('KeyW');
+    await t.until('out of the mouth of the structure', () => __S.mode === 'emerge'); await p.waitForTimeout(2500); await t.shot('portal-emerge');
+    await t.until('and walking, outside', () => __S.mode === 'walk' && !document.body.classList.contains('is-inside') && !document.body.classList.contains('is-cine')); await p.waitForTimeout(700); await t.shot('portal-out');
+    t.ok(await S(() => __S.grounded && Math.abs(__S.pos.y - 708) < 0.6 && __S.sh.mat === 1 && __S.sh.pos.distanceTo(__S.pos) < 40), 'on the terrace, the ship standing by');
+    await p.waitForTimeout(1500); t.ok(await S(() => __S.mode) === 'walk', 'it does not swallow you again on the spot');
+    await S(() => { __S.yaw = __S.yawT = Math.atan2(-(__S.sh.pos.x - __S.pos.x), -(__S.sh.pos.z - __S.pos.z)); }); await p.keyboard.down('KeyW'); await t.until('the ship can be boarded', () => document.querySelector('#prompt').textContent.includes('Board'), null, 20000); await p.keyboard.up('KeyW');
+    await p.waitForTimeout(500); await p.keyboard.press('KeyE'); await t.until('and flown', () => __S.mode === 'ship');
+    await t.stand(at(-44), Math.PI / 4); await p.keyboard.down('KeyW'); await t.until('the way in still works a second time', () => __S.mode === 'inside', null, 30000); await p.keyboard.up('KeyW');
+  },
+  // the opening behind you is a way out too; the first ending; out of it by either door
+  async ending(t) {
+    const { p, S } = t; await enter(t);
+    await S(() => { __S.crumbleT = 30; }); await t.stand(at(-51), Math.PI / 4); await p.keyboard.down('KeyW');
+    await t.until('inside', () => __S.mode === 'inside', null, 15000); await p.keyboard.up('KeyW');
+    await S(() => { __S.reveal = 1; __S.yaw = __S.yawT = Math.PI; }); await p.keyboard.down('KeyW'); await t.until('back out through the opening you came by', () => __S.mode === 'emerge', null, 15000); await p.keyboard.up('KeyW');
+    await p.waitForTimeout(1500); await p.keyboard.press('KeyW'); await t.until('a key hurries the walk out', () => __S.mode === 'walk', null, 3000);
+    await t.stand(at(-51), Math.PI / 4); await S(() => { __S.noEnter = false; }); await p.keyboard.down('KeyW'); await t.until('in again', () => __S.mode === 'inside', null, 15000);
+    await S(() => { __S.pos.set(0, 0, -204); __S.yaw = __S.yawT = 0; }); await t.until('the end begins', () => __S.mode === 'end'); await p.keyboard.up('KeyW');
+    await S(() => { __S.endT = Math.max(__S.endT, 14); }); await p.waitForTimeout(2500); await t.shot('ending-flood');
+    await S(() => { __S.endT = Math.max(__S.endT, 23); }); await t.until('file closed card on black', () => document.querySelector('#end').className.includes('s3')); await p.waitForTimeout(2200); await t.shot('ending-card');
+    await p.click('#walkout'); await t.until('the card lets you walk back out', () => __S.mode === 'emerge'); await t.until('onto the terrace', () => __S.mode === 'walk' && __S.pos.y > 700);
+    t.ok(await S(() => !document.querySelector('#end').className), 'the card is gone');
+    await t.stand(at(-51), Math.PI / 4); await S(() => { __S.noEnter = false; }); await p.keyboard.down('KeyW'); await t.until('in a third time', () => __S.mode === 'inside', null, 15000);
+    await S(() => { __S.pos.set(0, 0, -204); __S.yaw = __S.yawT = 0; }); await t.until('the end again', () => __S.mode === 'end'); await p.keyboard.up('KeyW');
+    await S(() => { __S.endT = Math.max(__S.endT, 23); }); await t.until('the card again', () => document.querySelector('#end').className.includes('s3')); await p.waitForTimeout(2200);
+    await p.click('#again'); await t.until('or returns you to the floor, whole again', () => __S.mode === 'walk' && __S.crumbleT < 0 && __S.pos.z > 1590);
+  },
+  // a glancing hit hurts; a hard one breaks the ship; you get up on whatever there is; Q brings another
+  async wreck(t) {
+    const { p, S } = t; await enter(t);
+    // over the void: a hit that only hurts, then one that does not
+    await t.fly([240, 950, 0], [0, 950, 0], 22); await S(() => { __S.sh.mat = 1; __dbg.ship.mend?.(); }); await p.keyboard.down('KeyW');
+    await t.until('a slow hit leaves a mark and a number', () => __S.dmg > 0.05, null, 15000); await p.keyboard.up('KeyW');
+    t.ok(await S(() => __S.mode) === 'ship', 'and you keep flying'); await p.waitForTimeout(400); t.ok((await S(() => document.querySelector('.readouts').textContent)).includes('Hull'), 'the readout counts the hull'); await t.shot('wreck-hurt');
+    await t.fly([420, 760, 380], [0, 740, 0], 140); await p.keyboard.down('KeyW'); await p.keyboard.down('ShiftLeft');
+    await t.until('flat out into the structure: it comes apart', () => __S.mode === 'wreck', null, 8000); await p.keyboard.up('KeyW'); await p.keyboard.up('ShiftLeft'); await p.waitForTimeout(1300); await t.shot('wreck-void');
+    await p.keyboard.press('Escape'); await p.waitForTimeout(300); const w0 = await S(() => [__S.paused, __S.wreckT]); await p.waitForTimeout(600); t.ok(w0[0] && await S((w) => __S.wreckT === w, w0[1]), 'Esc holds the wreck in the air'); await p.keyboard.press('Escape');
+    await t.until('thrown clear', () => __S.mode === 'wake'); await p.waitForTimeout(2300); await t.shot('wreck-wake');
+    await t.until('standing on a ledge of the structure, not in the void', () => __S.mode === 'walk' && __S.grounded && __S.pos.y > 700); const y = await S(() => __S.pos.y); await p.waitForTimeout(1500);
+    t.ok(await S((y) => __S.mode === 'walk' && Math.abs(__S.pos.y - y) < 1, y), 'and it stays under your feet'); t.ok((await t.prompt()).includes('Call the ship'), 'the prompt offers another ship');
+    await p.keyboard.press('KeyQ'); await t.until('Q: a new one, whole', () => __S.sh.mat === 1 && __S.dmg === 0 && !(__dbg.ship.wrecked) && __S.callT < 0, null, 12000); await t.shot('wreck-new');
+    await S(() => { const h = __S.sh.pos; __S.pos.set(h.x + 5, __S.pos.y, h.z + 5); }); await p.waitForTimeout(700);
+    const can = (await t.prompt()).includes('Board'); if (can) { await p.keyboard.press('KeyE'); await t.until('and it flies', () => __S.mode === 'ship', null, 9000); } else t.ok(false, 'the new ship can be boarded');
+    // what drifts is solid too
+    await S(() => { const b = __dbg.ext.slabs.list.filter((s) => s.L > 16 && s.dead <= 0 && s.pos.distanceTo({ x: 0, y: 620, z: 0 }) > 700)[0]; window.__b = b; });
+    const bp = await S(() => __b.pos.toArray()); await t.fly([bp[0] + 160, bp[1], bp[2]], bp, 170); await p.keyboard.down('KeyW'); await p.keyboard.down('ShiftLeft');
+    await t.until('a drifting block breaks it as well', () => __S.mode === 'wreck' || __S.dmg > 0.3, null, 6000); await p.keyboard.up('KeyW'); await p.keyboard.up('ShiftLeft');
+  },
+  // the ordinary guns: they mark, they break what drifts, they never unmake the structure
+  async guns(t) {
+    const { p, S } = t; await enter(t);
+    await t.fly([300, 950, 300], [0, 930, 0]); await p.waitForTimeout(500); t.ok((await t.prompt()).includes('Fire'), 'the prompt says how to fire');
+    await t.until('the sight is up', () => getComputedStyle(document.querySelector('#sight')).opacity > 0.3, null, 3000);
+    await p.keyboard.down('KeyX'); await p.waitForTimeout(500); await t.shot('guns-wall'); await p.waitForTimeout(3500); await p.keyboard.up('KeyX');
+    t.ok(await S(() => __S.mode === 'ship' && !__S.cl && __dbg.ext.structure.visible), 'thirty rounds into the wall: it is still there, and nothing collapses');
+    const hp = await S(() => { const b = __dbg.ext.slabs.list.filter((s) => s.L > 9 && s.L < 22 && s.dead <= 0).sort((a, c) => a.pos.distanceTo(__S.sh.pos) - c.pos.distanceTo(__S.sh.pos)).find((s) => s.pos.distanceTo({ x: 0, y: 620, z: 0 }) > 640); window.__b = b; return b.pos.toArray(); });
+    await t.fly([hp[0] * 1.12, hp[1], hp[2] * 1.12 + 40], hp); await p.keyboard.down('KeyX');
+    for (let i = 0; i < 20 && !(await S(() => __b.dead > 0)); i++) { await S(() => { const h = __S.sh.pos, c = __cam.position, q = __b.pos; const dx = q.x - c.x, dy = q.y - c.y, dz = q.z - c.z; __S.yaw = __S.yawT = Math.atan2(-dx, -dz); __S.pitch = __S.pitchT = Math.atan2(dy, Math.hypot(dx, dz)); }); await p.waitForTimeout(400); }
+    await p.keyboard.up('KeyX'); t.ok(await S(() => __b.dead > 0), 'a drifting block breaks under fire'); await t.shot('guns-slab');
+    await t.fly([-420, 700, -1250], [-40, 688, -380]); await t.until('F is offered apart from Fire', () => document.querySelector('#prompt').textContent.includes('Unmake'));
+  },
+  // the second ending: F, the void, the failing program, NULL ENTRY; and the world back
+  async collapse(t) {
+    const { p, S } = t; await enter(t); const far = [[-420, 700, -1250], [-40, 688, -380]];
+    await t.fly([-170, 700, -400], [-40, 699, -380]); await p.waitForTimeout(900); t.ok(!(await t.prompt()).includes('Unmake'), 'no F from point-blank');
+    await t.fly(...far); await t.until('F prompt when the structure is in the sights', () => document.querySelector('#prompt').textContent.includes('Unmake'));
+    await p.keyboard.press('KeyF'); await t.until('F fires: the collapse takes the ship and the camera', () => __S.mode === 'collapse' && !!__S.cl); await t.until('the seed struck: the singularity is open', () => __S.cl.t > 3.4); await t.shot('collapse-hole');
+    await p.keyboard.press('Escape'); await p.waitForTimeout(200); const a = await S(() => [__S.paused, __S.cl.t, __ac.map((c) => c.state).join()]); await p.waitForTimeout(1200); const c = await S(() => [__S.cl.t, __ac.map((c) => c.state).join()]);
+    t.ok(a[0] && a[1] === c[0] && !c[1].includes('running'), 'Esc pauses the collapse, picture and sound'); await p.keyboard.press('Escape'); await t.until('and resumes it', (x) => !__S.paused && __S.cl.t > x && __ac.some((c) => c.state === 'running'), c[0]);
+    await S(() => { __S.cl.t = 1.15 + 9; }); await p.waitForTimeout(700); await t.shot('collapse-implode');
+    await S(() => { __S.cl.t = 1.15 + 19.3; }); await t.until('the void: the ship is yours again', () => __S.mode === 'ship');
+    const y = await S(() => __S.sh.pos.y); await t.hold(['Space'], 1200); t.ok(await S((y) => __S.sh.pos.y > y + 3, y), 'it still flies'); await p.keyboard.down('KeyX'); await p.waitForTimeout(500); await p.keyboard.up('KeyX');
+    await S(() => { __S.sh.pos.set(0, 620, 0); __S.sh.vel.set(0, 0, 0); }); await p.waitForTimeout(500); t.ok(await S(() => Math.hypot(__S.sh.pos.x, __S.sh.pos.z) < 6 && __S.mode === 'ship'), 'nothing is solid where the structure was'); await t.shot('collapse-void');
+    await S(() => { __S.cl.t = 1.15 + 34; }); await t.until('the program fails: the readouts corrupt', () => document.querySelector('.readouts dt').textContent !== 'Opening' || document.querySelector('#hud .wm').textContent !== 'VOID: L.I.N.E'); await t.shot('collapse-fail');
+    await S(() => { __S.cl.t = 1.15 + 42; }); await t.until('on black: NOTHING EXISTS.', () => __S.mode === 'null' && document.querySelector('#end .e1').textContent === 'Nothing exists.');
+    await S(() => { __S.cl.t = 1.15 + 51; }); await t.until('the card: NULL ENTRY', () => document.querySelector('#end').className.includes('s3') && document.querySelector('#end .label').textContent === 'Null entry'); await p.waitForTimeout(2200); await t.shot('collapse-null');
+    t.ok(await S(() => document.querySelector('#walkout').hidden), 'no walking out of nothing');
+    await p.click('#again'); await t.until('returned: the world and the old ending restored', () => __S.mode === 'walk' && !__S.cl && __S.crumbleT < 0 && document.querySelector('#end .label').textContent === 'File closed'); await p.waitForTimeout(900); await t.shot('collapse-back');
+    await S(([x, y, z]) => { __S.pos.set(x, y + 0.2, z); __S.vel.set(0, 0, 0); __S.grounded = false; __S.vy = 0; }, at(24)); await t.until('the structure holds you again', () => __S.grounded && Math.abs(__S.pos.y - 708) < 0.6);
+    await t.fly(...far); await p.waitForTimeout(900); await p.keyboard.press('KeyF'); await t.until('and can be unmade again', () => __S.mode === 'collapse' && __S.cl.t > 1.15);
+  },
+};
+const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(parts), queue = [...names], t0 = Date.now();
+let bad = 0;
+await Promise.all(Array.from({ length: +(process.env.J || 3) }, async () => {
+  for (let n; (n = queue.shift());) {
+    const t0 = Date.now(); let t;
+    try { t = await open(n); await parts[n](t); } catch (e) { (t ??= { out: [], errs: [], fails: 0 }).out.push('  FAIL threw: ' + e.message.split('\n')[0]); t.fails++; }
+    if (t.p) { const m = await t.p.evaluate(() => window.__modes.join(' ')).catch(() => ''); t.out.push('  modes: ' + m); await t.p.close(); }
+    bad += t.fails + t.errs.length;
+    console.log([`── ${n} (${((Date.now() - t0) / 1000).toFixed(0)} s)`, ...t.out, ...t.errs.map((e) => '  ERROR ' + e)].join('\n'));
+  }
+}));
+console.log(bad ? `${bad} FAILED` : 'all checks passed', `(${((Date.now() - t0) / 1000).toFixed(0)} s)`);
 await b.close();
+process.exit(bad ? 1 : 0);

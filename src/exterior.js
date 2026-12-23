@@ -4,9 +4,12 @@ import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
 import { FXAAShader } from 'three/addons/shaders/FXAAShader.js';
-import { NOISE, SKY, FOG } from './glsl.js';
+import { Pass, FullScreenQuad } from 'three/addons/postprocessing/Pass.js';
+import { ConvexGeometry } from 'three/addons/geometries/ConvexGeometry.js';
+import { NOISE, SKY, FOG, SHADOW, LAMP, MASS } from './glsl.js';
+import { makePortal } from './portal.js';
 
-export const SUN = new THREE.Vector3(-0.36, 0.14, -1).normalize();
+export const SUN = new THREE.Vector3(-0.335, 0.135, -1).normalize();
 export const CENTER = new THREE.Vector3(0, 620, 0); // the structure hangs in the void; nothing under it
 export const PLATFORM = { center: new THREE.Vector3(0, 0, 1600), R: 34 }; // the only ground: it breaks when you leave it
 
@@ -47,8 +50,15 @@ float gateCut(vec3 p){ // > 0 inside the tunnel's section (structure-local)
 export const U = {
   uSunDir: { value: SUN },
   uCamPos: { value: new THREE.Vector3() },
-  uFogDensity: { value: 0.00052 },
+  uFogDensity: { value: 0.00034 },
   uTime: { value: 0 },
+  uFogTime: { value: 0 },
+  uHaze: { value: 1 },       // the lit dust: goes out with everything else in the second ending
+  uFar: { value: 1 },        // the other shapes out in the haze: 0 = never there
+  // the local shadow map (set in buildExterior), the ship's floodlight, and one flash of light (a hit, a blast)
+  uShadow: { value: null }, uShadowM: { value: new THREE.Matrix4() }, uShadowOn: { value: 0 },
+  uLampPos: { value: new THREE.Vector3() }, uLampDir: { value: new THREE.Vector3(0, 0, -1) }, uLampK: { value: 0 },
+  uFlash: { value: new THREE.Vector4() }, uFlashC: { value: new THREE.Color(1, 0.6, 0.35) },
   uLine: { value: 1 }, // line intensity (pulses, flares on approach)
   // the collapse (collapse.js): the singularity's centre + horizon radius (w 0 = none), its pull, the disc's axis
   uHole: { value: new THREE.Vector4() },
@@ -111,129 +121,138 @@ void main(){
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
-// ── Structure: obsidian with crystal veins, strata, seams, glints ──────────
+// ── The stone: cast basalt, in panels the height of a house. Tie holes, lips that broke off, run-off, dust on the
+// ledges. The terminals and a few plates are dark glass. No ornament: what you read is mass, and age.
 const STRUCT_FRAG = /* glsl */ `
-${NOISE}${SKY}${FOG}${GATE_GLSL}
-uniform float uTime; uniform float uLine; uniform float uCrystal; uniform float uGate;
+${NOISE}${SKY}${FOG}${GATE_GLSL}${SHADOW}${LAMP}${MASS}
+uniform float uTime; uniform float uLine; uniform float uCrystal; uniform float uGate; uniform vec4 uFlash; uniform vec3 uFlashC;
 varying vec3 vW; varying vec3 vN; varying vec3 vL;
 #ifdef COLLAPSE
 varying float vHeat; uniform vec4 uHole; uniform vec4 uPull;
 #endif
-vec3 film(float t){ // the reference: violet ↔ teal, sinking into deep green
-  float k = .5 + .5 * cos(6.2831 * t);
-  float j = .5 + .5 * cos(6.2831 * (t * 1.7 + .3));
-  return mix(mix(vec3(.12, .6, .58), vec3(.58, .44, .98), k), vec3(.06, .16, .18), j * .45);
+float relief(vec3 p, float fw){
+  float h = vnoise(p * .11) * 2.6;
+  if (fw < 1.6) h += vnoise(p * .62) * .42;
+  if (fw < .35) h += abs(vnoise(p * 1.3 + 9.) - .5) * .10 + vnoise(p * vec3(5.1, 2.3, 5.1)) * .035;
+  if (fw < .06) h += vnoise(p * 13.) * .012 + vnoise(p * 31.) * .005;
+  return h;
 }
 void main(){
   vec3 p = vL;
+#ifndef FREE
   if (gateCut(p) > 0.) discard;
+#endif
   vec3 N = normalize(vN);
 #ifdef COLLAPSE
   if (!gl_FrontFacing) N = -N;
 #endif
-  vec3 V = normalize(uCamPos - vW);
+  vec3 toC = uCamPos - vW; float dist = length(toC);
+  vec3 V = toC / dist;
   float fw = length(fwidth(p));
-  float ero = fbm(p * .011);
+  float fine = 1. - smoothstep(.04, .5, fw);
 
-  // facade grid in face coordinates: walls (u, y), ledges & slopes (r1, x - z)
+  // panels, in the face's own coordinates: walls (u, y), ledges & slopes (r, across)
   vec2 hn = N.xz / max(length(N.xz), 1e-4);
   float u = dot(p.xz, vec2(-hn.y, hn.x));
-  float r1 = abs(p.x) + abs(p.z);
-  bool wall = abs(N.y) < .7;
-  vec2 uv = wall ? vec2(u, p.y) : vec2(r1, p.x - p.z);
-  vec2 ribbonUv = uv;
-  uv = mat2(.7071, .7071, -.7071, .7071) * uv;                       // a lattice of diamonds
-  vec2 size = wall ? vec2(21., 21.) : vec2(30., 30.);
-  vec2 cell = floor(uv / size), f = fract(uv / size);
-  vec2 bd2 = min(f, 1. - f) * size;
-  float bd = min(bd2.x, bd2.y);
+  bool wall = abs(N.y) < .82;
+  vec3 T = vec3(-hn.y, 0., hn.x), B = wall ? normalize(cross(N, T)) : vec3(hn.x, 0., hn.y);
+  vec2 uv = wall ? vec2(u, p.y) : vec2(u, dot(p.xz, hn));
+  vec2 size = wall ? vec2(19., 14.) : vec2(17., 17.);
+  float row = floor(uv.y / size.y);
+  uv.x += (hash11(row + 3.) - .5) * size.x * 1.4;                    // courses do not line up
+  vec2 cell = floor(uv / size);
   float hc = hash13(vec3(cell, wall ? 1. : 2.));
-  float rb = floor(ribbonUv.y / 18.);
-  float ribbonD = min(fract(ribbonUv.y / 18.), 1. - fract(ribbonUv.y / 18.)) * 18.;
-  float ribbon = wall ? step(hash11(rb * 7.3), .1) * smoothstep(.5, .9, ribbonD) : 0.;  // bands of crystal
-  float plate = max(step(hc, .14) * smoothstep(.55, .9, bd), ribbon);
-  float crystal = max(plate, uCrystal);
-  float seam = (1. - smoothstep(.07, .22 + fw, bd)) * (1. - uCrystal) * (1. - smoothstep(.6, 2.5, fw));
+  if (hc > .62) { size *= vec2(.5, 1.); cell = floor(uv / size); }    // some were cast in halves
+  if (hc < .16) { size *= vec2(1., .5); cell = floor(uv / size); }
+  float hp = hash13(vec3(cell, 5.));
+  vec2 f = fract(uv / size), q2 = (f - .5) * size;
+  vec2 ed = size * .5 - abs(q2);
+  float wear = vnoise(p * .55) * .9 + vnoise(p * 2.1) * .35;          // broken lips
+  vec2 lip = smoothstep(vec2(.55 + wear * .9), vec2(.08), ed);
+  float bd = min(ed.x, ed.y);
+  float seam = (1. - smoothstep(.06 + wear * .1, .2 + wear * .22 + fw, bd)) * (1. - uCrystal) * (1. - smoothstep(1.2, 5., fw));
+  vec2 th = abs(abs(q2) - size * vec2(.27, .3));                      // tie holes: where the shuttering was held
+  float hole = (1. - smoothstep(.16, .24 + fw, length(th))) * (1. - uCrystal) * (1. - smoothstep(.12, .5, fw)) * step(.2, hp);
+  float inset = step(hp, .12) * (1. - uCrystal);                       // a panel set back into the wall
+  float insetAO = inset * (1. - smoothstep(.0, 3.4, size.y * .5 - q2.y)) * .75;
+  float glass = max(step(.965, hp) * smoothstep(.5, .9, bd), uCrystal);
 
-  // strata: fine horizontal grooves cut into the obsidian (the hatching of the sketch)
-  float band = floor(p.y / 18.);
-  float pitch = mix(1.1, 4.5, hash11(band + 7.));
-  float gy = abs(fract(p.y / pitch) - .5) * pitch;
-  float groove = (1. - smoothstep(.05, .16 + fw, gy)) * step(.35, hash11(band)) * (1. - smoothstep(.35, 1.1, fw)) * (1. - crystal);
+  // relief: one height field, three octaves by distance
+  float e = max(.022, fw * .8);
+  vec3 g = vec3(0.);
+  if (fw < 5.) { float h0 = relief(p, fw); g = (vec3(relief(p + vec3(e, 0, 0), fw), relief(p + vec3(0, e, 0), fw), relief(p + vec3(0, 0, e), fw)) - h0) / e; }
+  vec3 Np = normalize(N - g * mix(.62, .03, glass) * (1. - .5 * smoothstep(1., 5., fw)));
+  Np = normalize(Np + (T * sign(q2.x) * lip.x + B * sign(q2.y) * lip.y) * .6 * (1. - uCrystal) * (1. - smoothstep(1., 4., fw)));
 
-  // micro relief
-  float fine = 1. - smoothstep(.05, .6, fw);
-  vec3 q = p * 2.2;
-  vec3 g = fine <= 0. ? vec3(0.) : vec3(vnoise(q + vec3(.5, 0, 0)) - vnoise(q - vec3(.5, 0, 0)),
-                vnoise(q + vec3(0, .5, 0)) - vnoise(q - vec3(0, .5, 0)),
-                vnoise(q + vec3(0, 0, .5)) - vnoise(q - vec3(0, 0, .5)));
-  vec3 Np = normalize(N + g * mix(.16, .025, crystal) * fine);
-
+  float ero = fbm3(p * .012);
+  float streak = fbm3(vec3(u * .36, p.y * .012, hp * 3.));
+  float runoff = wall ? smoothstep(.52, .78, fbm3(vec3(u * .9 + 4., p.y * .02, 1.))) : 0.;
+  float dust = (wall || N.y < 0.) ? 0. : smoothstep(.25, .62, fbm3(p * .07 + 3.)) * (1. - glass);
+  vec3 albedo = mix(vec3(.062, .060, .058), vec3(.112, .105, .097), ero) * mix(.55, 1.25, streak) * (.78 + .44 * hp);
+  albedo *= 1. - .5 * runoff;
+  albedo = mix(albedo, vec3(.21, .19, .165), dust * .75);
+  // up close: aggregate, pores, and the grain of the boards it was cast against
+  float board = wall ? vnoise(vec3(u * .8, floor(p.y * 3.2), 4.)) : vnoise(vec3(floor(uv.x * 3.2), uv.y * .8, 4.));
+  float grain = vnoise(p * 9.) * .5 + vnoise(p * 27.) * .5;
+  float pore = (wall ? 1. : .4) * smoothstep(wall ? .74 : .80, .86, vnoise(p * 7.3)) * (1. - smoothstep(.01, .10, fw));
+  albedo *= mix(1., (.72 + .32 * board) * (.62 + .76 * grain), fine) * (1. - .75 * pore);
+  albedo *= mix(1., .22, glass);
   float cosT = max(dot(Np, V), 0.);
-  // only the crystal shows the film and the cloud inside: skip both on bare obsidian (most of the frame)
-  vec3 iri = vec3(0.);
-  if (crystal > 0.) iri = film(.3 + .7 * fbm(p * .02 + hc * 9.) + (1. - cosT) * 1.1);
-
-  // age: run-off streaks down the walls, pits, patches that kept their polish, dust settled on ledges
-  float streak = fbm3(vec3(u * .32, p.y * .011, hc * 3.));
-  float pits = smoothstep(.7, .86, vnoise(p * 3.6)) * fine * .6;
-  float polish = smoothstep(.35, .75, fbm3(p * .035 + 7.));
-  float dust = (wall || N.y < 0. || crystal >= 1.) ? 0. : smoothstep(.3, .7, fbm3(p * .08 + 3.)) * (1. - crystal);
-  vec3 albedo = vec3(.03, .029, .034) * (.4 + 1.2 * ero) * mix(.45, 1.3, streak) * (1. - pits * .55) * (1. - .35 * step(.8, hc) * (1. - crystal));
-  albedo *= .8 + .4 * vnoise(p * 9.) * fine;
-  if (dust > 0.) albedo = mix(albedo, vec3(.1, .095, .11) * (.6 + .7 * vnoise(p * 2.5)), dust * .8);
   float F = .035 + .965 * pow(1. - cosT, 5.);
+  float ao = (1. - seam * .85) * (1. - hole * .9) * (1. - insetAO);
 
-  vec3 sunC = vec3(1., .94, 1.04) * 2.6;
-  float ndl = max(dot(Np, uSunDir), 0.);
-  vec3 fill = vec3(.07, .065, .1) * (.6 + .4 * N.y) + vec3(.03, .025, .05) * max(-N.y, 0.);
-  vec3 col = albedo * (sunC * ndl + fill * 1.4);
-  vec3 env = voidSky(reflect(-V, Np));
+  float sh = sunShadow(vW, N);
+#if !defined(FREE) && !defined(COLLAPSE)
+  sh *= massShadow(p, N);
+#endif
+  float ndl = max(dot(Np, uSunDir), 0.) * sh;
+  vec3 sunC = vec3(1., .905, .79) * 5.2;
+  vec3 col = albedo * sunC * ndl;
+  // the dust lights it from everywhere: strongest from the star's side
+  vec3 amb = hazeBase(normalize(Np + uSunDir * .25)) * 1.7 + vec3(.022, .025, .031);
+  col += albedo * amb * 2.2 * ao;
   vec3 H = normalize(uSunDir + V);
-  float spec = pow(max(dot(Np, H), 0.), mix(28., 700., crystal)) * mix(.05, 2.5, crystal);
-  // obsidian: dark mirror. crystal: iridescent mirror with depth
-  float gloss = mix(mix(.18, 1., polish) * (1. - dust) * (1. - pits * .6), 1., crystal);
-  col += env * gloss * mix(vec3(F), iri * (.25 + 1.6 * F), crystal) + sunC * spec * gloss * mix(vec3(1.), iri, crystal);
-  vec3 pin = p - V * 6.;                                            // parallax: the inside of the stone
-  float cloud = crystal > 0. ? smoothstep(.35, .8, fbm(pin * .05 + vec3(0., uTime * .01, 0.))) : 0.;
-  col += iri * crystal * (.004 + .022 * cloud);
-  // light through the crystal when you look toward the star
+  float wet = mix(.10 + .55 * runoff, 1., glass) * (1. - dust);
+  vec3 env = voidSky(reflect(-V, normalize(mix(N, Np, mix(.8, .25, wet)))));
+  float pane = glass * (1. - uCrystal);
+  env *= mix(1., .16 + .5 * pow(fbm3(vec3(u * .5, p.y * .12, hp * 9.)), 2.) * 2., pane);
+  col += env * F * wet * mix(1., 1.6, glass) * ao;
+  col += sunC * pow(max(dot(Np, H), 0.), mix(26., 900., glass)) * mix(.035, 1.6, glass) * (.4 + wet) * sh * step(0., dot(N, uSunDir));
+  // glass: a little of the star comes through it
   float back = pow(max(dot(-V, uSunDir), 0.), 4.);
-  col += iri * crystal * back * (.05 + .14 * cloud);
-  // glints: diamond dust catching the star
-  vec3 gc = floor(p * 1.6);
+  col += vec3(.30, .235, .16) * uCrystal * back * (.25 + .75 * smoothstep(.35, .8, fbm3((p - V * 6.) * .05)));
+  // grit that catches the star
+  vec3 gc = floor(p * 2.2);
   float hg = hash13(gc);
   vec3 gn = normalize(N + (vec3(hash13(gc + 1.), hash13(gc + 2.), hash13(gc + 3.)) - .5) * .9);
-  float glint = step(.86, hg) * pow(max(dot(gn, H), 0.), 900.) * 30. * fine;
-  float twinkle = step(.996, hg) * (.5 + .5 * sin(uTime * 1.3 + hg * 300.)) * .2 * fine;
-  col += vec3(.95, .92, 1.) * (glint + twinkle) * mix(.12, 1., crystal);
+  col += vec3(1., .93, .82) * step(.9, hg) * pow(max(dot(gn, H), 0.), 700.) * 14. * fine * sh;
 
-  // carving: grooves and seams swallow light, their lips catch a thread of it
-  float carve = max(groove * .8, seam);
-  col *= 1. - carve * .8;
-  col += (sunC * ndl * .012 + fill * .04) * smoothstep(.0, .3, carve) * (1. - carve);
-
+  col *= ao * .55 + .45;
   // the line lights its own blade
+#ifndef FREE
   float ly = abs(p.y);
-  float lineLight = (exp(-ly / 14.) * 1.4 + exp(-ly / 45.) * .15) * uLine;
-  col += vec3(1., .42, .34) * lineLight * (albedo * 14. + crystal * iri * .04 + .002);
-
-  // the gate breathes cold light onto its terrace
-  vec3 G = vec3(${(346 * 0.5).toFixed(2)}, 94., ${(346 * 0.5).toFixed(2)});
+  float lineLight = (exp(-ly / 9.) * 1.3 + exp(-ly / 40.) * .07) * uLine;
+  col += vec3(1., .13, .07) * lineLight * (albedo * 7. + glass * .03) * ao;
+  // what leaks out of the opening
+  vec3 G = vec3(${(346 * 0.5).toFixed(2)}, 93., ${(346 * 0.5).toFixed(2)});
   vec3 toG = G - p; float dG = length(toG);
-  float gl = exp(-dG / 22.) * (.35 + .65 * max(dot(N, toG / dG), 0.)) * uGate;
-  col += vec3(.7, .88, 1.) * gl * (albedo * 5. + .0012 + crystal * .006);
+  float gl = exp(-dG / 9.) * (.15 + .85 * max(dot(Np, toG / dG), 0.)) * uGate;
+  col += mix(vec3(.20, .42, 1.), vec3(1., .36, .10), smoothstep(-6., 6., dot(p.xz - G.xz, vec2(.7071, -.7071)) + 3. * sin(uTime * .7))) * gl * albedo * 5.;
+#endif
+  // the ship's lamp, and one flash
+  col += albedo * lampLight(vW, Np, V, wet * 1.5, 40.) * 3.4 * ao;
+  vec3 tf = uFlash.xyz - vW; float df = length(tf);
+  col += uFlashC * uFlash.w * albedo * (max(dot(Np, tf / max(df, .01)), 0.) + .15) * 40. / (1. + df * df * .02);
 #ifdef COLLAPSE
   // the disc lights everything that falls toward it (uPull.w: how bright it burns)
   vec3 toH = uHole.xyz - vW; float dH = length(toH); toH /= dH;
   vec3 hcol = vec3(1., .5, .26) * uPull.w * 4. / (1. + dH * dH / 9e4);
   float hl = max(dot(Np, toH), 0.);
-  col += hcol * (albedo * hl * 3. + pow(max(dot(Np, normalize(toH + V)), 0.), mix(30., 400., crystal)) * mix(.08, 1.5, crystal) * gloss + iri * crystal * .05 * hl);
+  col += hcol * (albedo * hl * 2. + pow(max(dot(Np, normalize(toH + V)), 0.), mix(30., 400., glass)) * mix(.08, 1.5, glass) * wet);
   col += hcol * pow(1. - cosT, 4.) * .05;   // rims against the light
   // torn and stretched, the stone heats as it falls: red at first, white at the end
-  col += mix(vec3(1.2, .22, .07), vec3(2.4, 1.8, 1.4), vHeat * vHeat) * vHeat * vHeat * (1.4 + 2. * crystal + 1.5 * seam);
+  col += mix(vec3(1.2, .22, .07), vec3(2.4, 1.8, 1.4), vHeat * vHeat) * vHeat * vHeat * (1.4 + 2. * glass + 1.5 * seam);
 #endif
-
   gl_FragColor = vec4(applyFog(col, vW), 1.);
 }`;
 
@@ -244,7 +263,7 @@ varying float vHeat;
 #endif
 void main(){
   float flick = .92 + .08 * sin(uTime * 2.3) * sin(uTime * 3.7 + vL.x * .02);
-  vec3 c = mix(vec3(4.2, 1.1, .85), vec3(7., 6.2, 5.8), smoothstep(1.6, 0., abs(vL.y)));
+  vec3 c = mix(vec3(1.9, .16, .08), vec3(3.6, 2.1, 1.7), smoothstep(1.3, 0., abs(vL.y)));
 #ifdef COLLAPSE
   // drawn out into a spiral, it burns brighter and goes out before it reaches the dark
   c *= (1. + vHeat * 2.) * (1. - smoothstep(.55, .95, vHeat));
@@ -281,32 +300,69 @@ void main(){
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 const FLOOR_FRAG = /* glsl */ `
-${NOISE}${SKY}${FOG}
-uniform float uCrumble; varying vec3 vW; varying vec3 vN; varying vec3 vL; varying float vT;
+${NOISE}${SKY}${FOG}${SHADOW}${LAMP}
+uniform float uCrumble, uLine; uniform vec4 uFlash; uniform vec3 uFlashC; uniform vec4 uMirror;
+varying vec3 vW; varying vec3 vN; varying vec3 vL; varying float vT;
+${MASS}
+// standing water: the reflected ray against the structure's square section at closest approach
+vec3 mirror(vec3 wp, vec3 R){
+  vec3 sky = voidSky(R);
+  float l = length(R.xz); vec2 h = R.xz / max(l, 1e-4);
+  float along = -dot(wp.xz, h); if (along < 0. || uMirror.w < .5) return sky;
+  float y = wp.y + R.y / max(l, 1e-4) * along - 620.;
+  float across = abs(wp.x * h.y - wp.z * h.x);
+  float w = sR(abs(y)) * max(abs(h.x), abs(h.y));
+  float in_ = smoothstep(4., -4., across - w) * step(abs(y), 500.);
+  sky = mix(sky, hazeBase(R) * .38, in_);
+  return sky + vec3(4.2, .75, .5) * uLine * smoothstep(7., 2., abs(y)) * smoothstep(6., -6., across - 500. * max(abs(h.x), abs(h.y)));
+}
+// what you walk on: it cooled, crazed, and shed its skin
+float ground(vec2 x, float f1, float f2){
+  float crease = abs(vnoise(vec3(x * 2.7, 4.)) - .5) * 2.;
+  return vnoise(vec3(x * 1.1, 0.)) * .06 - (1. - smoothstep(0., .16, crease)) * .02 * f1 + smoothstep(.54, .76, vnoise(vec3(x * 6.3, 8.))) * .014 * f1
+    + vnoise(vec3(x * 19., 2.)) * .011 * f1 + vnoise(vec3(x * 61., 6.)) * .006 * f2;
+}
 void main(){
   vec3 p = vL;
   vec3 V = normalize(uCamPos - vW);
-  float fw = length(fwidth(p.xz));
-  float fine = 1. - smoothstep(.03, .5, fw);
-  vec3 N = normalize(vN);
+  // near the ground one side of a pixel is long and the other short: judge the detail by both
+  vec2 dx = dFdx(p.xz), dz = dFdy(p.xz); float ma = max(length(dx), length(dz)), fw = ma, fm = sqrt(ma * min(length(dx), length(dz)) + 1e-9);
+  float fine = 1. - smoothstep(.02, .13, fm), finer = 1. - smoothstep(.004, .022, fm);
+  vec3 N0 = normalize(vN), N = N0;
   bool top = N.y > .5;
-  float mid = fbm3(vec3(p.xz * .07, 1.));
-  vec2 q = p.xz * 5.;
-  float hx = vnoise(vec3(q + vec2(.5, 0.), 2.)) - vnoise(vec3(q - vec2(.5, 0.), 2.));
-  float hz = vnoise(vec3(q + vec2(0., .5), 2.)) - vnoise(vec3(q - vec2(0., .5), 2.));
-  if (top) N = normalize(N + vec3(-hx, 0., -hz) * .08 * fine);
-  vec3 albedo = vec3(.02, .02, .024) * (.6 + .9 * mid) * (.85 + .3 * vnoise(vec3(p.xz * 7., 3.)) * fine);
-  if (!top) albedo *= .45;
-  float ndl = max(dot(N, uSunDir), 0.);
-  vec3 col = albedo * (vec3(1., .94, 1.04) * 2.2 * ndl + vec3(.05, .05, .07));
-  float F = .04 + .96 * pow(1. - max(dot(N, V), 0.), 5.);
-  float polish = smoothstep(.3, .7, fbm3(vec3(p.xz * .12, 5.)));
-  col += voidSky(reflect(-V, N)) * F * mix(.15, .7, polish);
+  float mid = fbm3(vec3(p.xz * .09, 1.));
+  float water = top ? smoothstep(.50, .60, fbm3(vec3(p.xz * .115, 5.)) + .05 * vnoise(vec3(p.xz * 2.3, 2.))) : 0.;
+  float e = .014, h0 = ground(p.xz, fine, finer);
+  if (top) N = normalize(N + vec3(h0 - ground(p.xz + vec2(e, 0.), fine, finer), 0., h0 - ground(p.xz + vec2(0., e), fine, finer)) / e * .8 * fine * (1. - water));
+  float grit = vnoise(vec3(p.xz * 23., 3.)) * .5 + vnoise(vec3(p.xz * 71., 5.)) * .5;
+  vec3 albedo = mix(vec3(.036, .035, .034), vec3(.088, .082, .075), mid) * (.62 + .76 * mix(.5, grit, fine));
+  // crazed as it cooled: hairs of black, and chips that broke off paler than the skin
+  float craze = 1. - smoothstep(.004, .02 + fm * .6, abs(vnoise(vec3(p.xz * .83, 11.)) + .06 * vnoise(vec3(p.xz * 5., 12.)) - .53)); 
+  albedo *= 1. - .8 * craze * fine * (1. - water);
+  albedo *= 1. + .55 * smoothstep(.70, .74, vnoise(vec3(p.xz * 6.3, 8.))) * fine * (1. - water);
+  float dust = smoothstep(.52, .75, fbm3(vec3(p.xz * .2 + 9., 2.))) * (1. - water);
+  albedo = mix(albedo, vec3(.17, .155, .135), dust * .55);
+  albedo *= mix(1., .32, water);
+  float deep = top ? 1. : smoothstep(-.05, .6, vT) * .9 + .02;       // down in a crack there is no light, until it opens
+  albedo *= deep;
+  float sh = sunShadow(vW, N0);
+  vec3 col = albedo * (vec3(1., .905, .79) * 5.2 * max(dot(N, uSunDir), 0.) * sh + hazeBase(normalize(N + uSunDir * .3)) * 3.4 + .012);
+  float cosT = max(dot(N, V), 0.);
+  float F = .03 + .97 * pow(1. - cosT, 5.);
+  float gloss = mix(.10 + .22 * smoothstep(.3, .7, mid), 1., water);
+  vec3 R = reflect(-V, normalize(mix(N, vec3(0., 1., 0.), water)));
+  col += (top ? mirror(vW, R) : voidSky(R)) * F * gloss * mix(.55, 1., sh);
+  vec3 H = normalize(uSunDir + V);
+  col += vec3(1., .905, .79) * 5.2 * pow(max(dot(N, H), 0.), mix(34., 420., water)) * mix(.05, .5, water) * sh;
+  col += albedo * lampLight(vW, N, V, 1.5 * gloss, 60.) * 3.4;
+  vec3 tf = uFlash.xyz - vW; float df = length(tf);
+  col += uFlashC * uFlash.w * albedo * (max(dot(N, tf / max(df, .01)), 0.) + .1) * 40. / (1. + df * df * .02);
   // one engraved hairline: the bearing to the structure
-  float bearing = (1. - smoothstep(.02, .06 + fw, abs(p.x))) * step(p.z, 0.) * (1. - smoothstep(.6, 2., fw));
-  col += vec3(.32, .3, .36) * bearing * .12;
+  float bearing = (1. - smoothstep(.02, .05 + fw, abs(p.x))) * step(p.z, 0.) * (1. - smoothstep(.6, 2., fw)) * step(.18, vnoise(vec3(p.z * .8, 1., 1.)));
+  col = mix(col, vec3(.0), bearing * .7) + vec3(1., .19, .12) * bearing * .05;
   // the cracks wake a moment before it breaks
-  col += vec3(1., .35, .28) * smoothstep(-.6, 0., vT) * (1. - step(0., vT)) * .02;
+  col += vec3(1., .22, .12) * smoothstep(-.6, 0., vT) * (1. - step(0., vT)) * .05;
+  col *= deep;
   gl_FragColor = vec4(applyFog(col, vW), 1.);
 }`;
 
@@ -317,10 +373,8 @@ void main(){
   vec3 d = normalize(vL);
   vec3 col = voidSky(d);
   vec3 c = d * 380.; vec3 id = floor(c); float h = hash13(id);
-  float st = step(.9975, h) * smoothstep(.45, .05, length(fract(c) - .5)) * (.4 + .6 * hash13(id + 7.));
-  vec3 c2 = d * 1100.; vec3 id2 = floor(c2); float h2 = hash13(id2);
-  st += step(.999, h2) * smoothstep(.5, .1, length(fract(c2) - .5)) * .35;
-  col += vec3(.85, .85, 1.) * st * uStars;
+  float st = step(.9982, h) * smoothstep(.42, .05, length(fract(c) - .5)) * (.3 + .7 * hash13(id + 7.));
+  col += vec3(.8, .86, 1.) * st * uStars * .5 * smoothstep(.05, .75, abs(d.y - .1)) * (1. - smoothstep(.3, .9, dot(d, uSunDir)));
   gl_FragColor = vec4(col, 1.);
 }`;
 
@@ -336,12 +390,12 @@ void main(){
   float dist = -mv.z;
   gl_PointSize = clamp(uPx * 55. / dist, .6, 3.5 * uPx);
   vA = smoothstep(70., 25., length(rel)) * smoothstep(.4, 3., dist) * (.35 + .65 * aSeed);
-  vF = pow(max(dot(normalize(rel), uSunDir), 0.), 6.);
+  vF = pow(max(dot(normalize(rel), uSunDir), 0.), 4.);
 }`;
 const DUST_FRAG = /* glsl */ `
 varying float vA; varying float vF;
 void main(){ float d = length(gl_PointCoord - .5); float a = smoothstep(.5, 0., d) * vA;
-  gl_FragColor = vec4(vec3(.62, .6, .75) * (.25 + 2.5 * vF) * a, 1.); }`;
+  gl_FragColor = vec4(vec3(.74, .66, .55) * (.10 + 2.6 * vF) * a, 1.); }`;
 
 function shader(frag, extra = {}) {
   return new THREE.ShaderMaterial({ uniforms: { ...U, ...extra }, vertexShader: VERT_WORLD, fragmentShader: frag });
@@ -391,83 +445,181 @@ function makePlatform() {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
   g.setAttribute('aCenter', new THREE.Float32BufferAttribute(C, 3));
   g.setAttribute('aRand', new THREE.Float32BufferAttribute(Rd, 3));
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { ...U, uCrumble: { value: -1 }, uOrigin: { value: new THREE.Vector3() } }, vertexShader: FLOOR_VERT, fragmentShader: FLOOR_FRAG }));
+  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { ...U, uCrumble: { value: -1 }, uOrigin: { value: new THREE.Vector3() }, uMirror: { value: new THREE.Vector4(0, 0, 0, 1) } }, vertexShader: FLOOR_VERT, fragmentShader: FLOOR_FRAG }));
   m.position.copy(PLATFORM.center);
   m.frustumCulled = false;
   m.userData.edge = edge;
   return m;
 }
 
-// The gate: a triangular tunnel of light lines narrowing toward a white end, like a drawing's vanishing point.
-const GATE_VERT = /* glsl */ `
-${COLLAPSE_GLSL}
-attribute vec3 aG; varying vec3 vG; varying vec3 vW;
-void main(){ vG = aG; vec4 w = modelMatrix * vec4(position, 1.);
-  if (uHole.w > 0.) { vec3 n = vec3(0.); float heat; pull(w.xyz, n, w.xyz, vec3(.5), heat); }
-  vW = w.xyz; gl_Position = projectionMatrix * viewMatrix * w; }`;
-const GATE_FRAG = /* glsl */ `
-${NOISE}${SKY}${FOG}
-uniform float uTime; uniform float uDie; varying vec3 vG; varying vec3 vW;
-void main(){
-  float u = vG.x, v = vG.y, kind = vG.z; // u across the surface 0..1, v depth 0..1, kind 0 wall 1 floor 2 frame 3 end
-  vec3 col;
-  if (kind > 2.5) { col = vec3(2., 1.97, 1.9); }
-  else if (kind > 1.5) { col = vec3(1.5, 1.95, 2.5) * (.92 + .08 * sin(uTime * 7. + u * 40.)); }
-  else {
-    float fw = fwidth(u) * 260.;
-    float k = u * 260.;
-    float ln = 1. - smoothstep(.12, .42 + fw, abs(fract(k) - .5));     // lines running into the depth
-    float flick = .45 + .55 * vnoise(vec3(floor(k), v * 7. - uTime * 1.8, 0.));
-    float seg = step(.28, vnoise(vec3(floor(k) * 1.7, v * 18. - uTime * 3., 4.)));
-    float cross = (1. - smoothstep(.1, .35, abs(fract(v * 60. - uTime * .25) - .5))) * kind * .5; // floor scanlines
-    float edgeGlow = smoothstep(.35, 0., min(u, 1. - u)) * (1. - kind);
-    float depth = smoothstep(.0, 1., v);
-    col = vec3(.55, .78, 1.) * (ln * flick * seg * (.07 + .45 * depth) + cross * (.04 + .25 * depth) + edgeGlow * .3);
-    col += vec3(.008, .011, .02) + vec3(.9, .95, 1.) * pow(depth, 9.) * .7;
-    float glitch = step(.985, fract(sin(floor(uTime * 12.) * 91.7 + floor(v * 40.) * 3.1) * 4375.));
-    col *= 1. + glitch * 1.5;
-  }
-  gl_FragColor = vec4(applyFog(col * uDie, vW), 1.);
-}`;
-function makeGate() {
-  const { y, H, W, L, c0, sMin, slope } = GATE;
-  const at = (d, lat, h) => { const s = c0 - d; return [(s + lat) * Math.SQRT1_2, y + h, (s - lat) * Math.SQRT1_2]; };
-  const sec = (d) => 1 - (1 - sMin) * Math.min(Math.max(d / L, 0), 1);
-  // the three edges of the section: floor (A→B), right wall (B→C), left wall (C→A), as (lat, h) per unit scale
-  const corners = [[-W, 0], [W, 0], [0, H]];
-  const P = [], G = [];
-  const push = (v, g) => { P.push(...v); G.push(...g); };
-  const quad = (a, b, c, d, ga, gb, gc, gd) => { push(a, ga); push(b, gb); push(c, gc); push(a, ga); push(c, gc); push(d, gd); };
-  const ND = 24, NU = 8;
-  for (let e = 0; e < 3; e++) {
-    const p0 = corners[e], p1 = corners[(e + 1) % 3], kind = e === 0 ? 1 : 0;
-    for (let i = 0; i < NU; i++) for (let j = 0; j < ND; j++) {
-      const pt = (ui, vj) => {
-        const u = ui / NU, lat0 = p0[0] + (p1[0] - p0[0]) * u, h0 = p0[1] + (p1[1] - p0[1]) * u;
-        const front = slope * h0, d = front + (L - front) * (vj / ND), s = sec(d);
-        return [at(d, lat0 * s, h0 * s), [u, vj / ND, kind]];
-      };
-      const [a, ga] = pt(i, j), [b, gb] = pt(i + 1, j), [c, gc] = pt(i + 1, j + 1), [d, gd] = pt(i, j + 1);
-      quad(a, d, c, b, ga, gd, gc, gb); // faces point into the tunnel
+// ── what the walls carry: fins and buttresses, cast with them. Real edges for the light to catch, and scale.
+// Above the line they keep clear of where a body climbs; below it nobody walks, and it is allowed to be monstrous.
+function makeRibs() {
+  let seed = 23; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const P = [], Nn = [];
+  const v = () => new THREE.Vector3(), n = v(), a = v(), b = v();
+  const quad = (p, q, r, s, out) => {
+    n.crossVectors(a.subVectors(q, p), b.subVectors(s, p)).normalize();
+    const flip = n.dot(out) < 0; if (flip) n.negate();
+    for (const x of flip ? [p, s, r, p, r, q] : [p, q, r, p, r, s]) { P.push(x.x, x.y, x.z); Nn.push(n.x, n.y, n.z); }
+  };
+  // one fin on a battered wall: face (sx, sz), from (z0, r0) to (z1, r1), at u across, w wide, standing out p0..p1
+  const fin = (sx, sz, z0, r0, z1, r1, u, w, p0, p1) => {
+    const tx = -sz * Math.SQRT1_2, tz = sx * Math.SQRT1_2, ox = sx * Math.SQRT1_2, oz = sz * Math.SQRT1_2;
+    const pt = (z, r, uu, o) => new THREE.Vector3(ox * (r * Math.SQRT1_2 + o) + tx * uu, z, oz * (r * Math.SQRT1_2 + o) + tz * uu);
+    const o = new THREE.Vector3(ox, 0, oz), t = new THREE.Vector3(tx, 0, tz), up = new THREE.Vector3(0, Math.sign(z1 - z0), 0);
+    const k = 0.82; // the outer edge a little narrower: a cast has draft
+    const A = [pt(z0, r0, u - w, -1), pt(z0, r0, u + w, -1), pt(z0, r0, u + w * k, p0), pt(z0, r0, u - w * k, p0)];
+    const B = [pt(z1, r1, u - w, -1), pt(z1, r1, u + w, -1), pt(z1, r1, u + w * k, p1), pt(z1, r1, u - w * k, p1)];
+    quad(A[3], A[2], B[2], B[3], o); quad(A[0], A[3], B[3], B[0], t.clone().negate()); quad(A[2], A[1], B[1], B[2], t);
+    quad(B[0], B[1], B[2], B[3], up); quad(A[0], A[1], A[2], A[3], up.clone().negate());
+  };
+  const WALLS = [[88, 346, 120, 318], [120, 280, 178, 236], [178, 196, 236, 156]];
+  for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+    for (const [z0, r0, z1, r1] of WALLS) for (const h of [1, -1]) {
+      const half = (Math.min(r0, r1) * Math.SQRT1_2) - 5;
+      for (let u = -half; u < half; u += 7 + rnd() * 24) {
+        if (h > 0 && z0 === 88 && sx > 0 && sz > 0 && Math.abs(u) < 26) continue; // the opening
+        const f0 = h > 0 ? 0.14 + rnd() * 0.3 : 0, f1 = rnd() < 0.3 ? 0.55 + rnd() * 0.35 : 1;
+        const g = (f) => [z0 + (z1 - z0) * f, r0 + (r1 - r0) * f];
+        const [za, ra] = g(f0), [zb, rb] = g(f1);
+        const big = rnd() < 0.22;
+        fin(sx, sz, za * h, ra, zb * h, rb, u, big ? 2 + rnd() * 2.6 : 0.5 + rnd() * 0.9, big ? 2 + rnd() * 2.5 : 0.7 + rnd(), h > 0 ? 0.4 + rnd() * 0.7 : 0.6 + rnd() * 2);
+      }
     }
-  }
-  // the end: a white triangle
-  const s = sec(L);
-  push(at(L, corners[0][0] * s, 0), [0, 1, 3]); push(at(L, 0, H * s), [0, 1, 3]); push(at(L, corners[1][0] * s, 0), [0, 1, 3]);
-  // the frame: a bright band just outside the mouth, on the slope
-  const T = 0.2;
-  for (let e = 1; e < 3; e++) { // the two lit edges; the floor edge stays dark, you walk over it
-    const p0 = corners[e], p1 = corners[(e + 1) % 3];
-    const dx = p1[0] - p0[0], dh = p1[1] - p0[1], l = Math.hypot(dx, dh), nx = dh / l * T, nh = -dx / l * T;
-    const v = [p0, p1, [p1[0] + nx, p1[1] + nh], [p0[0] + nx, p0[1] + nh]].map(([lat, h]) => at(slope * Math.max(h, 0) - 0.06, lat, Math.max(h, 0)));
-    quad(v[0], v[1], v[2], v[3], [0, 0, 2], [0, 0, 2], [0, 0, 2], [0, 0, 2]);
+    // the pedestal under the lower terminal, and the hanging blade: long keels running in to the stem
+    for (let u = -52; u < 52; u += 6 + rnd() * 9) fin(sx, sz, -266, 92, -(330 + rnd() * 58), 92, u, 0.7 + rnd() * 1.5, 1 + rnd() * 3, 0.8 + rnd() * 2);
+    for (let u = -230; u < 230; u += 9 + rnd() * 34) {
+      const lim = (r) => Math.abs(u) < r * Math.SQRT1_2 - 4;
+      if (!lim(420)) continue;
+      const f0 = rnd() * 0.3, f1 = 0.6 + rnd() * 0.4, g = (f) => [-(14 + 74 * f), 508 - 98 * f];
+      const [za, ra] = g(f0), [zb, rb] = g(f1);
+      fin(sx, sz, za, ra, zb, rb, u, 0.8 + rnd() * 2.4, 0.8 + rnd() * 2, 3 + rnd() * 10);
+    }
   }
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
-  g.setAttribute('aG', new THREE.Float32BufferAttribute(G, 3));
-  const m = new THREE.Mesh(g, new THREE.ShaderMaterial({ uniforms: { ...U, uTime: { value: 0 }, uDie: { value: 1 } }, vertexShader: GATE_VERT, fragmentShader: GATE_FRAG, side: THREE.DoubleSide }));
-  m.frustumCulled = false;
-  return m;
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
+  return g;
+}
+
+// ── The drift: slabs broken off something, turning slowly in the dust. They have weight: they can be hit, and they hit.
+const SLAB_VERT = /* glsl */ `
+${COLLAPSE_GLSL}
+attribute vec4 aS; varying vec3 vW; varying vec3 vN; varying vec3 vL; varying float vHeat; varying float vHurt;
+void main(){
+  mat4 M = modelMatrix * instanceMatrix;
+  vec4 w = M * vec4(position, 1.); vec3 n = normalize(mat3(M) * (normal / vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz), dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz), dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz))));
+  vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
+  vL = position * sc + aS.xyz * 90.; vHeat = 0.; vHurt = aS.w;
+  if (uHole.w > 0.) pull(w.xyz, n, M[3].xyz, fract(aS.xyz * 7.3), vHeat);
+  vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w;
+}`;
+const SLAB_FRAG = STRUCT_FRAG.replace('void main(){', 'varying float vHurt;\nvoid main(){').replace('gl_FragColor = vec4(applyFog(col, vW), 1.);', `
+  // where it has been hit it still glows, down in the cracks
+  col += vec3(1., .26, .06) * vHurt * (pow(1. - abs(vnoise(p * .8 + 3.) - .5) * 2., 14.) * 5. + seam * 1.4);
+  gl_FragColor = vec4(applyFog(col, vW), 1.);`);
+export const SLABS = 150, CHUNKS = 96; // chunks: what a broken one leaves, waiting at no size
+function makeSlabs() {
+  let seed = 91; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
+  const group = new THREE.Group(), kinds = [], list = [];
+  const mat = new THREE.ShaderMaterial({ uniforms: { ...U, uCrystal: { value: 0 }, uGate: { value: 0 } }, defines: { FREE: '', COLLAPSE: '' }, vertexShader: SLAB_VERT, fragmentShader: SLAB_FRAG });
+  for (let k = 0; k < 6; k++) {
+    // hewn: a block with its corners struck off
+    const pts = [], sx = 0.5, sy = 0.5 * (0.35 + rnd() * 0.5), sz = 0.5 * (0.22 + rnd() * 0.5);
+    for (let i = 0; i < 8; i++) for (let j = 0; j < 3; j++) {
+      const c = [(i & 1 ? 1 : -1) * sx, (i & 2 ? 1 : -1) * sy, (i & 4 ? 1 : -1) * sz], cut = 0.04 + rnd() * rnd() * 0.55;
+      c[j] *= 1 - cut * 1.6; c[(j + 1) % 3] *= 1 - rnd() * 0.06; pts.push(new THREE.Vector3(...c));
+    }
+    const geo = new ConvexGeometry(pts), cap = Math.ceil(SLABS / 6) + CHUNKS / 6;
+    const aS = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4); aS.setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aS', aS);
+    const m = new THREE.InstancedMesh(geo, mat, cap); m.frustumCulled = false; m.count = 0;
+    group.add(m); kinds.push(m);
+  }
+  for (let i = 0; i < SLABS; i++) {
+    // a loose ring about the structure, thicker low and toward the floor you start on
+    const a = rnd() * Math.PI * 2, near = rnd() < 0.42;
+    const r = near ? 560 + rnd() * 760 : 620 + rnd() * 1500, an = near ? Math.PI / 2 + (rnd() - 0.5) * 1.5 : a;
+    const L = rnd() < 0.12 ? 34 + rnd() * 52 : 3 + rnd() * rnd() * 26;
+    const base = new THREE.Vector3(Math.cos(an) * r, 90 + rnd() * 940, Math.sin(an) * r);
+    if (Math.hypot(base.x - 0, base.z - 1600) < 150 && base.y < 260) base.y += 260;      // not over the floor
+    if (base.x > 0 && base.z > 0 && Math.abs(base.x - base.z) < 130 && Math.abs(base.y - 712) < 90) base.y += 190;  // the opening's approach stays clear
+    const m = kinds[i % 6], idx = m.count++;
+    m.geometry.attributes.aS.setXYZW(idx, rnd(), rnd(), rnd(), 0);
+    list.push({ i, m, idx, base, L, r: L * 0.42, pos: base.clone(), axis: new THREE.Vector3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize(), w: (0.012 + rnd() * 0.06) * (12 / (6 + L)) * (rnd() < 0.5 ? -1 : 1), ph: rnd() * 6.28, orb: (rnd() - 0.3) * 0.0016,
+      sc: new THREE.Vector3(L, L * (0.7 + rnd() * 0.8), L * (0.7 + rnd() * 0.8)), hp: 1 + L / 9, hp0: 1 + L / 9, dead: 0, hurt: 0, push: new THREE.Vector3(), off: new THREE.Vector3() });
+  }
+  const chunks = [];
+  for (let i = 0; i < CHUNKS; i++) { const m = kinds[i % 6], idx = m.count++; m.geometry.attributes.aS.setXYZW(idx, rnd(), rnd(), rnd(), 0); chunks.push({ m, idx, life: 0, L: 1, pos: new THREE.Vector3(), vel: new THREE.Vector3(), axis: new THREE.Vector3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize(), w: (rnd() - 0.5) * 5, a: rnd() * 6 }); }
+  let nextChunk = 0;
+  const burst = (pos, r, vel, n, hot = 1) => {
+    for (let i = 0; i < n; i++) {
+      const c = chunks[nextChunk]; nextChunk = (nextChunk + 1) % CHUNKS;
+      c.life = 9 + Math.random() * 5; c.L = r * (0.16 + Math.random() * Math.random() * 0.75); c.hot = hot;
+      c.vel.set(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize();
+      c.pos.copy(pos).addScaledVector(c.vel, r * 0.55); c.vel.multiplyScalar(3 + Math.random() * 13).add(vel);
+    }
+  };
+  // k: how hard. It glows where it was struck, gets shoved, and past its strength it comes apart (and drifts back, much later)
+  const hit = (s, dir, k) => {
+    s.hurt = Math.min(1.6, s.hurt + 0.5 * k); s.push.addScaledVector(dir, (k * 14) / (1 + s.L * 0.25)); s.hp -= k;
+    if (s.hp > 0 || s.dead > 0) return false;
+    s.dead = 50; burst(s.pos, s.r, s.push, Math.min(16, 5 + s.L * 0.4) | 0);
+    return true;
+  };
+  const M = new THREE.Matrix4(), q = new THREE.Quaternion(), sc = new THREE.Vector3();
+  const pq = new THREE.Vector3(), Y = new THREE.Vector3(0, 1, 0);
+  const update = (t, dt, pull) => { // pull: the singularity (collapse.js), which takes these as well, the near ones first
+    for (const c of chunks) {
+      if (c.life <= 0 && c.life !== -1) { c.life = -1; c.m.setMatrixAt(c.idx, M.makeScale(1e-4, 1e-4, 1e-4)); }
+      if (c.life <= 0) continue;
+      c.life -= dt; c.vel.multiplyScalar(Math.exp(-dt * 0.12)); c.pos.addScaledVector(c.vel, dt); c.a += c.w * dt;
+      c.m.setMatrixAt(c.idx, M.compose(c.pos, q.setFromAxisAngle(c.axis, c.a), sc.setScalar(c.L * Math.min(1, Math.max(c.life, 0) / 2.5))));
+      c.hot *= Math.exp(-dt * 0.6); c.m.geometry.attributes.aS.setW(c.idx, c.hot * 1.3);
+    }
+    for (const s of list) {
+      const a = s.orb * t, c = Math.cos(a), n = Math.sin(a);
+      s.off.addScaledVector(s.push, dt); s.push.multiplyScalar(Math.exp(-dt * 0.25));
+      s.pos.set(s.base.x * c - s.base.z * n, s.base.y + Math.sin(t * 0.05 + s.ph) * 4, s.base.x * n + s.base.z * c).add(s.off);
+      if (s.dead > 0) { s.dead -= dt; if (s.dead <= 0) { s.hp = s.hp0; s.off.set(0, 0, 0); s.push.set(0, 0, 0); s.back = 0; } }
+      s.back = Math.min(1, (s.back ?? 1) + dt * 0.4);
+      s.hurt *= Math.exp(-dt * 0.55);
+      q.setFromAxisAngle(s.axis, s.ph + t * s.w);
+      let k = s.dead > 0 ? 1e-4 : s.back;
+      if (pull) {
+        pq.subVectors(s.pos, pull.at); const d = pq.length(), e = pull.gone ? 1 : pull.k * THREE.MathUtils.clamp((pull.reach - d * 0.8) / (d * 0.9 + 260), 0, 1);
+        pq.multiplyScalar(1 - e * e).applyAxisAngle(Y, e * e * 3.2); s.pos.copy(pull.at).add(pq); k *= Math.max(1 - e * e * e, 1e-4);
+      }
+      sc.copy(s.sc).multiplyScalar(k);
+      s.m.setMatrixAt(s.idx, M.compose(s.pos, q, sc));
+      s.m.geometry.attributes.aS.setW(s.idx, s.hurt);
+    }
+    for (const m of kinds) { m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aS.needsUpdate = true; }
+  };
+  update(0, 0);
+  return { group, list, pull: null, update, hit, burst, reset() { for (const s of list) { s.dead = 0; s.hp = s.hp0; s.hurt = 0; s.back = 1; s.off.set(0, 0, 0); s.push.set(0, 0, 0); } for (const c of chunks) c.life = Math.min(c.life, 0); } };
+}
+
+// ── The others: shapes in the haze, kilometres off. You never reach them. It was not the only one.
+const FAR_FRAG = /* glsl */ `
+${NOISE}${SKY}${FOG}
+uniform float uFar; varying vec3 vW; varying vec3 vN; varying vec3 vL;
+void main(){
+  vec3 dir = normalize(vW - uCamPos); float d = distance(vW, uCamPos);
+  float f = 1. - exp(-d * .000215 * (1. + 1.2 * smoothstep(700., -900., vW.y)));
+  vec3 col = vec3(.006, .0062, .007) + vec3(.02, .018, .015) * max(dot(normalize(vN), uSunDir), 0.) * (.6 + .4 * vnoise(vW * .01));
+  gl_FragColor = vec4(mix(col, voidSky(dir), clamp(max(f, 1. - uFar), 0., 1.)), 1.);
+}`;
+function makeFar() {
+  const g = new THREE.Group(), mat = shader(FAR_FRAG);
+  const spec = [[-3300, 300, -4600, 520, 2600, 700, 0.3, 0], [3900, -200, -5200, 900, 1500, 900, 0.8, 1], [-6200, 900, -900, 700, 3400, 500, 0.1, 0], [1500, 1500, -7800, 1300, 420, 1300, 0.78, 1], [5600, 500, 2100, 500, 2200, 640, 0.5, 0]];
+  for (const [x, y, z, w, h, d, r, oct] of spec) {
+    const m = new THREE.Mesh(oct ? new THREE.CylinderGeometry(w * 0.16, w, h / 2, 4, 1).translate(0, h / 4, 0) : new THREE.CylinderGeometry(w * 0.34, w * 0.5, h, 4, 1), mat);
+    m.position.set(x, y, z); m.rotation.y = r; g.add(m);
+    if (oct) { const b = new THREE.Mesh(new THREE.CylinderGeometry(w, w * 0.16, h / 2, 4, 1).translate(0, -h / 4 - 14, 0), mat); b.position.copy(m.position); b.rotation.y = r; g.add(b); }
+  }
+  return g;
 }
 
 export function buildExterior(gltf, renderer) {
@@ -488,17 +640,27 @@ export function buildExterior(gltf, renderer) {
   const matL = shader(LINE_FRAG);
   const parts = {};
   gltf.scene.traverse(o => { if (o.isMesh) parts[o.name] = o; });
+  parts.Ribs = new THREE.Mesh(makeRibs());
+  parts.Ribs.name = 'Ribs';
   for (const [name, mesh] of Object.entries(parts)) {
     mesh.material = name === 'Line' ? matL : name.startsWith('Diamond') ? matD : matS;
     structure.add(mesh);
   }
-  const gate = makeGate();
+  parts.Ribs.castShadow = true;
+  const portal = makePortal(U, GATE, COLLAPSE_GLSL, scene);
+  const gate = portal.mesh;
   structure.add(gate);
   structure.position.copy(CENTER);
   scene.add(structure);
-  const gateLight = new THREE.PointLight(0xbfe6ff, 260, 70, 1.6);
-  gateLight.position.copy(GATE.mouth).addScaledVector(GATE.out, 6).add(CENTER);
-  scene.add(gateLight);
+  const slabs = makeSlabs();
+  scene.add(slabs.group);
+  scene.add(makeFar());
+  // two lights for lit things near the opening: one in its mouth, one that goes with the halo. Never removed, only dimmed.
+  const gateLight = new THREE.PointLight(0xff8a50, 0, 60, 1.6);
+  gateLight.position.copy(GATE.mouth).addScaledVector(GATE.out, 3).add(CENTER);
+  const haloLight = new THREE.PointLight(0x4a8cff, 0, 9, 1.5);
+  const flashLight = new THREE.PointLight(0xffa066, 0, 160, 1.4);
+  scene.add(gateLight, haloLight, flashLight);
 
   // dust
   const N = 7000, pos = new Float32Array(N * 3), seed = new Float32Array(N);
@@ -513,33 +675,57 @@ export function buildExterior(gltf, renderer) {
   dust.frustumCulled = false;
   scene.add(dust);
 
-  // lights for the small standard-material things (humanoid, ship)
-  const sun = new THREE.DirectionalLight(0xf2ecff, 2.6);
-  sun.position.copy(SUN).multiplyScalar(100);
+  // the star, for the things with real materials (the subject, the ship). It throws one shadow map that follows you;
+  // the stone and the floor read the same map by hand (glsl.js SHADOW)
+  const sun = new THREE.DirectionalLight(new THREE.Color(1, 0.905, 0.79), 5.2);
+  sun.castShadow = true;
+  sun.shadow.mapSize.set(2048, 2048);
+  const SR = 44;
+  Object.assign(sun.shadow.camera, { left: -SR, right: SR, top: SR, bottom: -SR, near: 1, far: 420 });
+  sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.05; sun.shadow.radius = 2.2;
   scene.add(sun, sun.target);
-  scene.add(new THREE.HemisphereLight(0x2a2638, 0x050508, 0.6));
-  const lineGlow = new THREE.PointLight(0xff6a55, 0, 900, 1.2);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
+  const texel = (2 * SR) / 2048, sR = new THREE.Vector3().crossVectors(new THREE.Vector3(0, 1, 0), SUN).normalize(), sU = new THREE.Vector3().crossVectors(SUN, sR), sp = new THREE.Vector3();
+  const follow = (p) => { // snapped to its own texels: the edges do not crawl
+    const a = Math.round(p.dot(sR) / texel) * texel, b = Math.round(p.dot(sU) / texel) * texel, c = p.dot(SUN);
+    sp.copy(sR).multiplyScalar(a).addScaledVector(sU, b).addScaledVector(SUN, c);
+    sun.target.position.copy(sp); sun.position.copy(sp).addScaledVector(SUN, 200);
+    if (sun.shadow.map) { U.uShadow.value = sun.shadow.map.depthTexture; U.uShadowM.value.copy(sun.shadow.matrix); U.uShadowOn.value = 1; }
+  };
+  scene.add(new THREE.HemisphereLight(0x8a949e, 0x1c1713, 1.15));
+  const lineGlow = new THREE.PointLight(0xff4a30, 0, 900, 1.2);
   lineGlow.position.copy(CENTER);
   scene.add(lineGlow);
 
-  // environment for glossy bits: the void itself
+  // environment for glossy bits: the haze itself, with two long soft banks of it brighter than the rest
   const pm = new THREE.PMREMGenerator(renderer);
   const envScene = new THREE.Scene();
   const envSky = sky.clone();
   envSky.material = sky.material.clone();
-  envSky.material.uniforms.uStars.value = 0;
+  Object.assign(envSky.material.uniforms, U, { uStars: { value: 0 } });
   envScene.add(envSky);
-  scene.environment = pm.fromScene(envScene, 0, 1, 40000).texture;
-  scene.environmentIntensity = 1.4;
+  const card = (x, y, z, w, h, r, g, b) => { const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(r, g, b), side: THREE.DoubleSide })); m.position.set(x, y, z); m.lookAt(0, 0, 0); envScene.add(m); };
+  card(-60, 46, 30, 120, 16, 0.62, 0.68, 0.76);
+  card(70, 30, 40, 80, 9, 0.42, 0.44, 0.47);
+  card(0, 80, -20, 60, 30, 0.30, 0.31, 0.33);
+  scene.environment = pm.fromScene(envScene, 0.02, 1, 40000).texture;
+  scene.environmentIntensity = 1.0;
 
   return {
-    scene, sky, structure, dust, lineGlow, floor, gate, gateLight, uGate, parts,
-    update(t, dt, camera) {
+    scene, sky, structure, dust, lineGlow, floor, gate, gateLight, haloLight, flashLight, uGate, parts, portal, slabs, sun, follow,
+    update(t, dt, camera, bufH) {
+      U.uFogTime.value = t;
       sky.position.copy(camera.position);
-      gate.material.uniforms.uTime.value = t;
+      portal.update(t, dt, camera, bufH);
+      slabs.update(t, dt, slabs.pull);
+      U.uFlash.value.w *= Math.exp(-dt * 9);
+      flashLight.intensity = U.uFlash.value.w * 900;
       parts.DiamondTop.rotation.y += dt * 0.015;
       parts.DiamondBottom.rotation.y -= dt * 0.015;
     },
+    // one flash of light in the world (a hit, a blast): k ~ 0.2 a shot, 4 a wreck
+    flash(p, k, r = 1, g = 0.6, b = 0.35) { if (k < U.uFlash.value.w * 0.7) return; U.uFlash.value.set(p.x, p.y, p.z, k); U.uFlashC.value.setRGB(r, g, b); flashLight.position.copy(p); flashLight.color.setRGB(r, g, b); },
   };
 }
 
@@ -573,6 +759,23 @@ export function topAt(local) { // null over the void
   if (inGate({ x: local.x, y: GATE.y + 1, z: local.z }, -0.2) && local.y < GATE.y + GATE.H) return GATE.y;
   return TOP[i];
 }
+// a ray (structure space) against the solid: distance or -1, and the face's normal
+export function rayStructure(o, d, max, n) {
+  const f = (t) => { const x = o.x + d.x * t, y = o.y + d.y * t, z = o.z + d.z * t; return Math.abs(x) + Math.abs(z) - structureRadius(Math.abs(y)); };
+  let t0 = 0;
+  for (let t = 4; t < max; t += 5) {
+    if (f(t) < 0) {
+      if (inGate({ x: o.x + d.x * t, y: o.y + d.y * t, z: o.z + d.z * t }, 0)) { t0 = t; continue; }
+      let a = t0, b = t; for (let i = 0; i < 12; i++) { const m = (a + b) / 2; if (f(m) < 0) b = m; else a = m; }
+      const x = o.x + d.x * a, y = o.y + d.y * a, z = o.z + d.z * a, e = 0.4, ay = Math.abs(y);
+      const dr = (structureRadius(ay + e) - structureRadius(Math.max(ay - e, 0))) / (2 * e);
+      if (Math.abs(dr) > 6) n.set(0, Math.sign(y) || 1, 0); else n.set(Math.sign(x) || 1, -dr * (Math.sign(y) || 1), Math.sign(z) || 1).normalize();
+      return a;
+    }
+    t0 = t;
+  }
+  return -1;
+}
 export function pushOutOfStructure(p, cy, margin) {
   if (inGate({ x: p.x, y: p.y - cy, z: p.z }, margin * 0.3)) return false;
   const ay = Math.abs(p.y - cy);
@@ -591,11 +794,13 @@ const FINAL = {
   uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uExposure: { value: 1.1 }, uGrain: { value: 0.085 }, uOpen: { value: 0 }, uRes: { value: new THREE.Vector2(1, 1) }, uFade: { value: 0 },
     // the collapse (collapse.js): the hole on screen (xy uv, z horizon radius in screen heights, w strength),
     // its disc (xy toward the near side, z cos of the tilt, w outer radius), a ripple's radius, and the failing picture
-    uLens: { value: new THREE.Vector4() }, uDisc: { value: new THREE.Vector4() }, uRipple: { value: 0 }, uGlitch: { value: 0 } },
+    uLens: { value: new THREE.Vector4() }, uDisc: { value: new THREE.Vector4() }, uRipple: { value: 0 }, uGlitch: { value: 0 },
+    // the portal: the shutter stays open and what is bright is dragged sideways, its colours arriving apart
+    uDrag: { value: 0 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
   fragmentShader: /* glsl */ `
   uniform sampler2D tDiffuse; uniform float uTime, uExposure, uGrain, uOpen, uFade; uniform vec2 uRes; varying vec2 vUv;
-  uniform vec4 uLens, uDisc; uniform float uRipple, uGlitch;
+  uniform vec4 uLens, uDisc; uniform float uRipple, uGlitch, uDrag;
   float h(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
   vec3 aces(vec3 x){ return clamp((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14), 0., 1.); }
   void main(){
@@ -638,6 +843,17 @@ const FINAL = {
       front = smoothstep(0., Rs * .25, b) * smoothstep(Rs * 1.25, Rs * 2.6, rho) * (1. - smoothstep(uDisc.w * .4, uDisc.w * .6, rho)) * shadow * .85;
     }
     vec3 c = vec3(texture2D(tDiffuse, uv - q * ca - split).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv + q * ca + split).b);
+    if (uDrag > 0.) {
+      float row = floor(vUv.y * uRes.y / 5.), jit = h(vec2(row, floor(uTime * 15.))), len = uDrag * (.018 + .10 * jit * jit);
+      vec3 tr = vec3(0.);
+      for (int i = 0; i < 14; i++) {
+        float k = (float(i) + jit) / 14., x = k * 2. - 1.;             // -1 the red end, +1 the blue
+        vec3 s = min(max(texture2D(tDiffuse, uv + vec2(x * len, 0.)).rgb - .55, 0.), 3.);
+        float e = dot(s, vec3(.34));
+        tr += e * (vec3(1., .30, .05) * exp(-pow((x + .62) * 2.6, 2.)) + vec3(.9, .8, .74) * exp(-pow(x * 3.4, 2.)) + vec3(.07, .26, 1.) * exp(-pow((x - .60) * 2.4, 2.)));
+      }
+      c += tr * .30 * min(uDrag * 1.6, 1.);
+    }
     if (uLens.w > 0.) {
       vec3 c0 = texture2D(tDiffuse, uv0).rgb;
       c *= 1. - shadow;

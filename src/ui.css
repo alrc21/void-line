@@ -1,8 +1,8 @@
 /*
 VOICE   classified, quiet, certain: a dossier that should not exist
-IDEA    an intercepted file laid over a live feed; inside, the page itself
+IDEA    a photographic plate of something labelled in a notation nobody taught us; it turns into English while you look
 PICTURE the 3D scene is the picture; UI is hairlines and type only
-COLOUR  void + bone outside, one red line; paper + ballpoint inside
+COLOUR  void + bone outside, one red (the line, and the grease pencil of whoever got here first); paper + ballpoint inside
 TYPE    Void Display (the line cut through it) for display + wordmark; Void Text, wide, for the rest
 */
 * { box-sizing: border-box; margin: 0; padding: 0; }
@@ -26,7 +26,7 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 
 /* ── boot ───────────────────────────────────────────── */
 #boot { position: fixed; inset: 0; transition: opacity var(--slow) var(--ease); }
-#boot::before { content: ''; position: absolute; inset: 0; background: radial-gradient(120% 90% at 20% 60%, rgba(5,5,7,.82), rgba(5,5,7,.35) 70%); }
+#boot::before { content: ''; position: absolute; inset: 0; background: radial-gradient(120% 90% at 20% 60%, rgba(5,5,7,.78), rgba(5,5,7,.12) 66%); }
 #boot .file { position: absolute; left: var(--s4); bottom: 22vh; max-width: 560px; display: grid; gap: var(--s3); }
 #boot .label { color: var(--ash); }
 #boot .body { color: var(--bone); opacity: .82; max-width: 34ch; }
@@ -56,10 +56,21 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 @keyframes in { from { opacity: 0; transform: translateY(6px); filter: blur(4px); } to { opacity: 1; transform: none; filter: none; } }
 body:not(.is-boot) #boot { opacity: 0; pointer-events: none; }
 
+/* the wall of it, before any of it is English */
+#boot .plate { position: absolute; right: var(--s4); top: 50%; transform: translateY(-50%); font: 400 clamp(20px, 2.5vw, 38px)/1.72 var(--font-marks); letter-spacing: .1em; text-align: right; color: var(--bone); opacity: 0; animation: plate 5s 1.4s var(--ease) forwards; mix-blend-mode: screen;
+  -webkit-mask: linear-gradient(100deg, transparent 8%, #000 70%); mask: linear-gradient(100deg, transparent 8%, #000 70%); }
+@keyframes plate { to { opacity: .30; } }
+
 /* ── letterbox ──────────────────────────────────────── */
 #bars i { position: fixed; left: 0; right: 0; height: 11vh; background: var(--void); transform: scaleY(0); transition: transform 1800ms var(--ease); z-index: 2; }
 #bars i:first-child { top: 0; transform-origin: top; } #bars i:last-child { bottom: 0; transform-origin: bottom; }
 body.is-cine #bars i { transform: scaleY(1); }
+
+/* the notation, and two printings that never quite land on each other */
+.mk { font-family: var(--font-marks); font-style: normal; letter-spacing: .02em; opacity: .8; }
+#boot h1 { min-height: 2.2em; white-space: nowrap; }
+#boot h1 .mk { font-size: .86em; }
+.display, .tx span, .readouts dd { text-shadow: .7px 0 rgba(229, 72, 59, .5), -.7px 0 rgba(70, 120, 255, .45); }
 
 /* ── HUD ────────────────────────────────────────────── */
 #hud { position: fixed; inset: 0; pointer-events: none; opacity: 0; transition: opacity var(--slow) var(--ease); z-index: 3; }
@@ -71,20 +82,48 @@ body.is-cine #hud .readouts, body.is-cine #hud .prompt, body.is-cine #hud .help 
 .tx span { color: var(--bone); }
 .readouts { position: absolute; top: var(--s4); right: var(--s4); display: grid; gap: 10px; text-align: right; transition: opacity var(--mid); }
 .readouts div { display: flex; gap: var(--s2); justify-content: flex-end; align-items: baseline; }
-.readouts dt { color: var(--ash); }
+.readouts dt { color: var(--bone); opacity: .7; }
 .readouts dd { font: 400 13px/1 var(--font); font-stretch: 112%; font-variant-numeric: tabular-nums; min-width: 9ch; letter-spacing: .04em; }
 .prompt { position: absolute; bottom: calc(var(--s5) + 8px); left: 50%; transform: translateX(-50%); display: flex; gap: var(--s4); color: var(--ash); transition: opacity var(--mid); white-space: nowrap; }
-.prompt b { color: var(--bone); font-weight: 500; margin-right: 10px; }
-.help { position: absolute; bottom: var(--s4); left: var(--s4); color: var(--ash); opacity: .7; transition: opacity var(--slow); }
+.prompt, .tx, .readouts, .help { text-shadow: 0 0 10px rgba(5,5,7,.55), 0 0 2px rgba(5,5,7,.5); }
+.prompt { color: var(--bone); }
+.prompt b { color: var(--bone); padding: 5px 8px 4px; margin-left: -8px; border: solid rgba(236,234,228,.55); border-width: 1px 0 0 1px; font-weight: 500; margin-right: 10px; }
+.help { position: absolute; bottom: var(--s4); left: var(--s4); color: var(--bone); opacity: .7; transition: opacity var(--slow); }
+
+/* the plate's own marks: a grid of crosses ground into the glass, to measure what it saw */
+.reseau { position: absolute; inset: 19vh 6vw 13vh; opacity: .3; transition: opacity var(--slow);
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15'%3E%3Cpath d='M7.5 0v15M0 7.4h15' stroke='%23ECEAE4' stroke-width='1'/%3E%3C/svg%3E") 0 0 / 15px 15px no-repeat; --c: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='15' height='15'%3E%3Cpath d='M7.5 0v15M0 7.4h15' stroke='%23ECEAE4' stroke-width='1'/%3E%3C/svg%3E");
+  background-image: var(--c), var(--c), var(--c), var(--c), var(--c), var(--c), var(--c), var(--c);
+  background-position: 0 0, 33.2% .2%, 66.8% 0, 100% .3%, 0 100%, 33.4% 99.8%, 66.6% 100%, 100% 99.7%; }
+body.is-inside .reseau { opacity: 0; }
+/* the height gauge: cuts in the edge of the glass, sliding past one stroke of red pencil */
+#gauge { position: absolute; right: var(--s4); top: 50%; width: 22px; height: 34vh; transform: translateY(-50%); opacity: .55; transition: opacity var(--mid);
+  -webkit-mask: linear-gradient(transparent, #000 25%, #000 75%, transparent); mask: linear-gradient(transparent, #000 25%, #000 75%, transparent); }
+#gauge i { position: absolute; inset: -60px 0; transform: translateY(var(--y, 0px)); transition: transform 110ms linear;
+  background: repeating-linear-gradient(var(--bone) 0 1px, transparent 1px 60px) right / 22px 100% no-repeat, repeating-linear-gradient(var(--ash) 0 1px, transparent 1px 12px) right / 9px 100% no-repeat; }
+#gauge b { position: absolute; right: -6px; top: calc(50% - 1px); width: 34px; height: 2px; background: var(--signal); transform: rotate(-3deg); }
+body.is-cine #gauge, body.is-inside #gauge { opacity: 0; }
+.readouts dd::after { content: attr(data-m); display: block; font: 400 11px/1 var(--font-marks); letter-spacing: .1em; color: var(--bone); opacity: .5; margin-top: 5px; text-shadow: none; }
 
 /* ── inside: the page ───────────────────────────────── */
 body.is-inside { --bone: #F2EFE7; --ash: rgba(242, 239, 231, .62); --rule: rgba(242, 239, 231, .3); }
 body.is-inside #hud { text-shadow: 0 0 14px rgba(20, 23, 107, .9); }
-#chapter { position: fixed; left: var(--s4); bottom: 14vh; max-width: 460px; color: var(--paper); text-shadow: 0 0 18px rgba(20, 23, 107, .95), 0 0 4px rgba(20, 23, 107, .9); opacity: 0; transform: translateY(8px); transition: opacity 1400ms var(--ease), transform 1400ms var(--ease); pointer-events: none; z-index: 3; }
-#chapter.on { opacity: 1; transform: none; }
-#chapter .num { font: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase; display: block; margin-bottom: var(--s2); opacity: .75; }
-#chapter h2 { font: var(--t-display); text-transform: uppercase; letter-spacing: -.01em; margin-bottom: var(--s2); }
-#chapter p { font: var(--t-title); text-wrap: pretty; }
+/* the words out here are cut from the same paper */
+body.is-inside .prompt span, body.is-inside .tx span, body.is-inside .readouts, body.is-inside .help:not(:empty) { background: #F2EFE7; color: var(--ballpoint-deep); text-shadow: none; opacity: 1;
+  clip-path: polygon(0 4%, 24% 0, 61% 5%, 100% 1%, 99% 52%, 100% 97%, 70% 100%, 33% 95%, 1% 100%, .6% 50%); }
+body.is-inside .prompt span, body.is-inside .tx span, body.is-inside .help:not(:empty) { padding: 9px 16px 8px; }
+body.is-inside .prompt b { color: var(--flesh-deep); border-color: var(--flesh-deep); margin-left: -4px; }
+body.is-inside .readouts { padding: 14px 16px 12px 20px; margin: -14px -16px 0 0; }
+body.is-inside .readouts :is(dt, dd, dd::after) { color: var(--ballpoint-deep); text-shadow: none; }
+body.is-inside .readouts dd::after { color: var(--ballpoint-deep); }
+body.is-inside .tx i { opacity: 0; }
+/* a strip of the paper, torn off and laid over the drawing, so it can be read */
+#chapter { position: fixed; left: var(--s4); bottom: 13vh; width: min(440px, 80vw); padding: 26px 34px 30px 28px; background: var(--paper); color: var(--ballpoint-deep); opacity: 0; transform: translateY(10px) rotate(-1.1deg); transition: opacity 500ms var(--ease), transform 1400ms var(--ease); pointer-events: none; z-index: 3;
+  clip-path: polygon(0 1.5%, 9% 0, 21% 1.8%, 38% .4%, 57% 2%, 74% .2%, 91% 1.6%, 100% 0, 99% 14%, 100% 31%, 98.4% 47%, 99.6% 66%, 98.6% 83%, 100% 99%, 88% 97.8%, 71% 100%, 52% 98.4%, 34% 99.8%, 17% 98%, 1% 100%, .4% 78%, 1.4% 55%, 0 34%, 1.1% 17%); }
+#chapter.on { opacity: 1; transform: rotate(-.7deg); }
+#chapter .num { font: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase; display: block; margin-bottom: 14px; color: var(--flesh-deep); }
+#chapter h2 { font: var(--t-display); text-transform: uppercase; letter-spacing: -.01em; margin-bottom: 12px; }
+#chapter p { font: var(--t-title); font-size: 18px; text-wrap: pretty; }
 
 /* the words sit on the drawing; the ink floods over them; the file closes on black */
 #end { position: fixed; inset: 0; color: var(--paper); display: grid; place-content: center; text-align: center; gap: var(--s3); opacity: 0; pointer-events: none; transition: opacity 1200ms var(--ease); z-index: 4; }
@@ -114,8 +153,16 @@ body.is-play:not(.is-free) { cursor: none; }
 /* hint: a red triangle on the opening; at the screen edge it turns to point the way */
 #beacon { position: absolute; left: 0; top: 0; opacity: 0; transition: opacity 900ms var(--ease); pointer-events: none; }
 #beacon.on { opacity: 1; }
-#beacon i { position: absolute; left: -13px; top: -30px; width: 26px; height: 21px; background: var(--signal);
-  clip-path: polygon(50% 100%, 0 0, 100% 0); transform: rotate(var(--a, 0rad)); transform-origin: 50% 143%;
-  filter: drop-shadow(0 0 6px rgba(229, 72, 59, .8)); animation: beacon 1.6s var(--ease) infinite alternate; }
+#beacon i { position: absolute; left: -17px; top: -36px; width: 34px; height: 29px; transform: rotate(var(--a, 0rad)); transform-origin: 50% 124%; }
+#beacon svg { width: 100%; height: 100%; overflow: visible; fill: none; stroke: var(--signal); stroke-width: 2; stroke-linecap: round; animation: beacon 1.6s var(--ease) infinite alternate; }
 #beacon span { position: absolute; left: 0; top: 8px; transform: translateX(-50%); color: var(--bone); white-space: nowrap; }
 @keyframes beacon { to { opacity: .45; } }
+
+/* the sight: two cuts either side of nothing, and a count under it. They jump apart a hair with each shot. */
+#sight { position: absolute; left: 50%; top: 50%; opacity: 0; transition: opacity var(--mid); }
+body.is-flying #sight { opacity: .85; }
+#sight i { position: absolute; top: 0; width: 13px; height: 1px; background: var(--bone); box-shadow: 0 0 6px rgba(5,5,7,.8); }
+#sight i:first-child { right: 10px; transform: rotate(1.5deg); } #sight i:last-child { left: 10px; transform: rotate(-1deg); }
+#sight.kick i:first-child { right: 15px; }
+#sight:not(.kick) i:last-child { left: 15px; }
+#beacon.off span { top: 40px; }

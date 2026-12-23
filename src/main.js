@@ -7,13 +7,15 @@ import structureUrl from './models/structure.glb?inline'; // inlined: the artifa
 import figuresUrl from './models/figures.glb?inline';
 import avatarUrl from './models/avatar.glb?inline';
 import motionUrl from './models/motion.glb?inline';
-import { buildExterior, buildPost, U, PLATFORM, GATE, gateFrame, inGate, topAt, structureRadius, pushOutOfStructure } from './exterior.js';
-import { makeShip, SHIP_K } from './actors.js';
+import shipUrl from './models/ship.glb?inline';
+import { buildExterior, buildPost, U, PLATFORM, GATE, gateFrame, inGate, topAt, structureRadius, pushOutOfStructure, rayStructure, SUN } from './exterior.js';
+import { makeShip, SHIP_K } from './ship.js';
 import { makeHumanoid, setHumanoidAssets, skinMaterial } from './avatar.js';
 import { buildInterior } from './interior.js';
 import { makeAudio } from './audio.js';
 import { makeCollapse } from './collapse.js';
 import { makeFX } from './fx.js';
+import { makeShots } from './shots.js';
 
 const $ = (s) => document.querySelector(s);
 const body = document.body;
@@ -48,8 +50,24 @@ renderer.setPixelRatio(DPR);
 renderer.setSize(innerWidth, innerHeight);
 const camera = new THREE.PerspectiveCamera(50, innerWidth / innerHeight, 0.3, 40000);
 
+// ── the notation (type/marks.py) ───────────────────────────────────────────
+// it arrives in the notation and turns into English from the left, a letter at a time
+const esc = (t) => t.replace(/[&<>]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[c]).replace(/\n/g, '<br>');
+const decode = (el, text, ms = 650) => {
+  const id = (el._dec = (el._dec ?? 0) + 1), t0 = performance.now();
+  const run = () => {
+    if (el._dec !== id) return;
+    const n = Math.floor(((performance.now() - t0) / ms) * text.length);
+    if (n >= text.length) { el.innerHTML = esc(text); return; }
+    el.innerHTML = `${esc(text.slice(0, n))}<i class="mk">${esc(text.slice(n))}</i>`;
+    setTimeout(run, 45);
+  };
+  run();
+};
+const TITLE = 'Location index:\nnull entry';
+
 const loader = new GLTFLoader();
-const progress = [0, 0, 0, 0];
+const progress = [0, 0, 0, 0, 0];
 const setLoad = () => {
   const p = progress.reduce((a, b) => a + b, 0) / progress.length;
   $('#load').textContent = `${Math.round(p * 100)}%`;
@@ -68,7 +86,7 @@ const load = (dataUrl, i) => new Promise((res, rej) => {
 init().catch((e) => { $('#load').textContent = 'Signal lost'; console.error(e); });
 
 async function init() {
-  const [structGltf, figGltf, avatarGltf, motionGltf] = await Promise.all([load(structureUrl, 0), load(figuresUrl, 1), load(avatarUrl, 2), load(motionUrl, 3)]);
+  const [structGltf, figGltf, avatarGltf, motionGltf, shipGltf] = await Promise.all([load(structureUrl, 0), load(figuresUrl, 1), load(avatarUrl, 2), load(motionUrl, 3), load(shipUrl, 4)]);
   setHumanoidAssets(avatarGltf, motionGltf);
 
   const ext = buildExterior(structGltf, renderer);
@@ -85,7 +103,7 @@ async function init() {
   const rim = new THREE.SpotLight(0xb8c4ff, 0, 16, 0.55, 0.5, 1.2);
   const key = new THREE.SpotLight(0xf4eee6, 0, 20, 0.42, 0.65, 1.2);
   ext.scene.add(rim, rim.target, key, key.target);
-  const ship = makeShip(U);
+  const ship = makeShip(U, { gltf: shipGltf, renderer });
   ext.scene.add(ship.root, ship.legsGroup);
   const inside = buildInterior(renderer, figGltf);
   const db = renderer.getDrawingBufferSize(new THREE.Vector2());
@@ -103,19 +121,21 @@ async function init() {
     camInit: false,
     crumbleT: -1, introT: 0, walkT: 0, enterT: 0, enterBy: 'foot', reveal: 0, flood: 0, descent: 0, chapter: -1, endT: 0, fade: 0,
     told: new Set(), hint: false, hintT: 0,
+    // v5: the wreck (its own clock, its slow motion), the gun's cadence, the portal's hold on the body, the way back out
+    slow: 1, wreckT: 0, dmg: 0, gunT: 0, barrel: 0, grip: 0, shove: 0, fray: 0, noEnter: false, exitT: 0, exitBy: null, sunK: 1,
   };
   window.__S = S;
   window.__gait = hero.gait;
   const setSkin = (k) => {
     S.skin = k;
     hero.root.traverse((o) => { if (o.isMesh && o !== hero.visor) o.material = skins[k]; });
-    rim.intensity = k === 'black' ? 40 : 22;
-    key.intensity = k === 'black' ? 14 : 6;
     document.querySelectorAll('[data-skin]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.skin === k));
   };
   document.querySelectorAll('[data-skin]').forEach((b) => { b.onclick = () => setSkin(b.dataset.skin); });
   setSkin('white');
+  const lampO = { pos: new THREE.Vector3(), dir: new THREE.Vector3(0, 0, -1) };
   const heroLights = () => {
+    const dim = 1 - 0.985 * S.grip; rim.intensity = (S.skin === 'black' ? 16 : 5) * dim; key.intensity = (S.skin === 'black' ? 9 : 2.6) * dim;
     rim.position.copy(S.pos).addScaledVector(fwd(S.yaw), 5).setY(S.pos.y + 4.5);
     rim.target.position.copy(S.pos).setY(S.pos.y + 1);
     key.position.copy(S.pos).addScaledVector(fwd(S.yaw), -4).addScaledVector(right(S.yaw), 3).setY(S.pos.y + 7);
@@ -129,7 +149,7 @@ async function init() {
     clearTimeout(txTimer);
     txEl.classList.remove('on');
     txTimer = setTimeout(() => {
-      txText.textContent = text;
+      decode(txText, text, 250 + text.length * 22);
       txEl.classList.add('on');
       if (hold !== Infinity) txTimer = setTimeout(() => txEl.classList.remove('on'), hold * 1000);
     }, txEl.classList.contains('on') ? 700 : 0);
@@ -144,7 +164,7 @@ async function init() {
   // ── input ──────────────────────────────────────────────────────────────
   const keys = new Set();
   let locked = false, freeLook = false, dragging = false;
-  const playing = () => ['intro', 'walk', 'ship', 'inside', 'board', 'leave', 'collapse'].includes(S.mode);
+  const playing = () => ['intro', 'walk', 'ship', 'inside', 'board', 'leave', 'collapse', 'wreck', 'wake', 'enter', 'exit', 'emerge'].includes(S.mode);
   const k = (...codes) => (codes.some((c) => keys.has(c)) ? 1 : 0);
   // any key or click moves on: from the boot card, through the intro, out of the pause
   const skipIntro = () => { if (S.mode === 'intro' && S.introT > 1.2) S.introT = Math.max(S.introT, 7.4); };
@@ -160,7 +180,8 @@ async function init() {
     if (e.code === 'KeyQ' && !S.paused && !e.repeat) callShip();
     if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && S.mode === 'walk' && S.climb && !e.repeat) S.dynoQ = true;
     if (e.code === 'KeyH' && S.told.has('board') && !S.paused) showHint();
-    if (e.code === 'KeyF' && !S.paused) C.fire();
+    if (e.code === 'KeyF' && !S.paused && C.fire()) $('#walkout').hidden = true; // nothing left to walk out to
+    if (S.mode === 'emerge' && !e.repeat) S.exitT = Math.max(S.exitT, 5.2);
     if (e.code === 'Escape' && freeLook && playing()) setPause(!S.paused);
   });
   addEventListener('keyup', (e) => keys.delete(e.code));
@@ -173,7 +194,8 @@ async function init() {
   canvas.addEventListener('mousedown', () => { dragging = true; skipIntro(); if (playing() && !locked && !freeLook) requestLock(); });
   $('#pause').addEventListener('mousedown', (e) => { if (e.target === $('#pause')) resume(); });
   addEventListener('mouseup', () => { dragging = false; });
-  const lockFailed = () => { freeLook = true; body.classList.add('is-free'); setHelp('Drag to look · WASD move · Esc pause'); };
+  const firing = () => S.mode === 'ship' && !S.paused && !C.active() && S.sh.land < 0.5 && (keys.has('KeyX') || (dragging && locked));
+  const lockFailed = () => { freeLook = true; body.classList.add('is-free'); setHelp('Drag to look · WASD move · X fire · Esc pause'); };
   async function requestLock() {
     if (freeLook || SHOT) return;
     try { await canvas.requestPointerLock({ unadjustedMovement: true }); }
@@ -198,6 +220,8 @@ async function init() {
   const C = makeCollapse({ renderer, camera, ext, final, ship, S, keys, sfx, shipPhysics, shipCam: (d, dt) => shipCam(d, dt), tx: (t, h) => tx(t, h),
     hush: () => { cancelLater(); clearTimeout(txTimer); txEl.classList.remove('on'); setPrompt(''); } });
 
+  const shots = makeShots({ scene: ext.scene, ext, fx, floorAlive: () => floorAlive(), onHit: (far, slab) => sfx.strike(far, !!slab) });
+  await ship.ready;
   // compile every shader behind the boot card: the plume, the beam, the ring, the other skin and the drawings
   // otherwise compile the first time they appear, and the game stalls right then
   {
@@ -207,9 +231,12 @@ async function init() {
     const was = S.skin; setSkin(was === 'white' ? 'black' : 'white'); renderer.compile(hero.root, camera, ext.scene); setSkin(was);
     inside.warm();
     for (const o of shown) o.visible = false;
+    // compiled is not linked: the driver finishes a program the first time something asks it for its uniforms
+    for (const pr of renderer.info.programs) pr.getUniforms();
   }
   $('#enter').disabled = false;
   $('#enter').textContent = 'Enter';
+  decode($('#boot h1'), TITLE, 1500); // loading it is translating it
   $('#enter').onclick = () => {
     audio = makeAudio();
     audio.start();
@@ -218,6 +245,7 @@ async function init() {
     startIntro();
   };
   $('#again').onclick = () => { reset(); requestLock(); };
+  $('#walkout').onclick = () => { requestLock(); startEmerge(); };
 
   // ── the world: ground, the structure's surfaces, the gate ──────────────
   const SP = ext.structure.position;
@@ -234,7 +262,7 @@ async function init() {
     return SP.y + h;
   }
   const inTunnel = (p, pad = 0) => inGate(local(p), pad);
-  const nearShip = () => S.sh.land > 0.9 && Math.hypot(S.pos.x - S.sh.pos.x, S.pos.z - S.sh.pos.z) < 16 && Math.abs(S.pos.y - (S.sh.pos.y - HOVER)) < 4;
+  const nearShip = () => S.sh.mat >= 1 && S.sh.land > 0.9 && Math.hypot(S.pos.x - S.sh.pos.x, S.pos.z - S.sh.pos.z) < 16 && Math.abs(S.pos.y - (S.sh.pos.y - HOVER)) < 4;
 
   // ── modes ──────────────────────────────────────────────────────────────
   function startIntro() {
@@ -277,6 +305,7 @@ async function init() {
   const setDissolve = (k) => { if (hero.dissolve) hero.dissolve(k); else hero.root.visible = k < 0.95; };
   const MOTE = [1.6, 1.5, 1.75], EMBER = [2.4, 0.8, 0.6];
   function use() {
+    if (S.mode === 'inside') { cutDoor(); return; }
     if (S.mode === 'walk' && nearShip() && S.grounded && !S.climb && S.sh.mat >= 1 && S.callT < 0) {
       S.mode = 'board';
       S.actT = 0;
@@ -420,6 +449,8 @@ async function init() {
       fx.shard.visible = true;
       sfx.toss();
       // the old ship lets go of its shape where it is
+      if (ship.wrecked) { ship.mend?.(); setMat(0); S.sh.mat = 0; }
+      S.dmg = 0; ship.damage?.(0);
       if (S.sh.mat > 0) {
         oldShip.copy(S.sh.pos);
         S.sh.matV = -1 / 0.6;
@@ -462,19 +493,191 @@ async function init() {
     body.classList.add('is-cine');
     txEl.classList.remove('on');
     setPrompt('');
-    sfx.sweep();
+    ext.portal.beat = 1.15;
+    if (by === 'foot') { sfx.throat(); later(() => S.mode === 'enter' && sfx.sweep(), 3300); } else sfx.sweep();
   }
   function goInside() {
     S.mode = 'inside';
-    S.reveal = 0; S.flood = 0; S.descent = 0; S.chapter = -1;
+    S.reveal = 0; S.flood = 0; S.descent = 0; S.chapter = -1; S.exitBy = null;
     S.pos.set(0, 0, 4); S.vel.set(0, 0, 0); S.facing = 0; S.yaw = S.yawT = 0; S.pitch = S.pitchT = -0.1;
+    S.grip = S.shove = S.fray = 0; portalOff(); setDissolve(0);
     final.uniforms.uOpen.value = 0;
+    inside.door(false);
     body.classList.remove('is-cine');
     body.classList.add('is-inside');
     sfx.inside();
     setHelp('');
   }
+  const PU = ext.portal.u;
+  const portalOff = () => { PU.uGrip.value = PU.uDeep.value = PU.uLineK.value = PU.uClose.value = 0; ext.portal.beat = 0; final.uniforms.uDrag.value = 0; ext.haloLight.intensity = 0; sfx.hum(0); };
+
+  // ── the way out ── the opening you came through stays open behind you; and with E you cut another, wherever you are.
+  // Out there you are walking out of the throat onto the terrace, and the ship is standing where it can be seen.
+  function cutDoor() {
+    if (S.exitBy) return;
+    inside.door(true, tmp.copy(S.pos).addScaledVector(fwd(S.yaw), 6.5), S.yaw);
+    sfx.cut();
+    once('cut', () => tx('A way out, unlisted', 4));
+  }
+  function startExit(at) {
+    S.mode = 'exit'; S.exitT = 0; S.exitBy = at;
+    cancelLater(); clearTimeout(txTimer); clearTimeout(chapter.t);
+    txEl.classList.remove('on'); $('#chapter').classList.remove('on'); setPrompt('');
+    sfx.sweep(true);
+  }
+  function startEmerge() {
+    cancelLater(); clearTimeout(txTimer);
+    S.mode = 'emerge'; S.exitT = 0; S.exitBy = null; S.flood = 0; S.descent = 0; S.chapter = -1;
+    $('#end').className = '';
+    body.classList.remove('is-inside'); body.classList.add('is-cine', 'is-play');
+    if (!freeLook) body.classList.remove('is-free');
+    S.crumbleT = Math.max(S.crumbleT, 30);             // the floor you left is long gone
+    S.told.add('board'); S.told.add('gate');
+    // on foot: from well inside the throat, facing the light. The ship stands on the terrace, off the axis.
+    gatePoint(7, 0, S.pos);
+    S.vel.set(0, 0, 0); S.vy = 0; S.grounded = true; S.climb = false; S.landT = 9; S.crouch = 0; S.fade = 0;
+    S.facing = OUT_YAW; S.noEnter = true; S.camInit = false;
+    ship.mend?.(); S.dmg = 0; ship.damage?.(0);
+    Object.assign(S.sh, { yaw: OUT_YAW + 2.5, want: 1, land: 1, boost: 0, mat: 1, matV: 0, kneel: 0, merge: 0, rx: 0, rz: 0 });
+    gatePoint(-24, -13, S.sh.pos).y += HOVER; S.sh.vel.set(0, 0, 0); setMat(1); setDissolve(0);
+    hero.root.visible = true;
+    final.uniforms.uOpen.value = 1; final.uniforms.uFade.value = 0;
+    sfx.reset(); sfx.exhale();
+    ext.portal.calm(9);
+  }
+  // a point of the opening: d metres in from the mouth, lat across, on its floor (world)
+  const gatePoint = (d, lat, out) => out.set(SP.x + (GATE.c0 - d + lat) * Math.SQRT1_2, SP.y + GATE.y, SP.z + (GATE.c0 - d - lat) * Math.SQRT1_2);
+  const OUT_YAW = Math.atan2(-GATE.out.x, -GATE.out.z);
+  function emerging(dt) {
+    S.exitT += dt;
+    const t = S.exitT, d = 7 - t * 2.5;
+    gatePoint(Math.max(d, -7), 0, S.pos);
+    hero.root.position.copy(S.pos); hero.root.rotation.y = S.facing = OUT_YAW;
+    hero.animate(d > -6.6 ? 2.5 / HERO_K : 0, dt, S.t);
+    const half = Math.floor(hero.phase * 2);
+    if (half !== S.lastHalf) sfx.step(false); S.lastHalf = half;
+    S.grip = Math.max(0, 0.9 - t * 0.32);                // it lets go of the head a row at a time
+    // from outside, low: a body coming out of the dark
+    const e = smooth(3.4, 5.6, t);
+    gatePoint(-13.5 + t * 0.35, 3.2 - t * 0.25, tmp).y += 1.15 + t * 0.06;
+    camera.position.copy(tmp); camera.lookAt(tmp2.copy(S.pos).setY(S.pos.y + 1.75 + (1 - e) * 0.8));
+    if (e > 0) { // and round behind it, to what is waiting
+      S.yaw = S.yawT = towards(S.pos, S.sh.pos) + 0.36; S.pitch = S.pitchT = 0.02; S.camInit = false;
+      const p0 = tmp3.copy(camera.position), q0 = camera.quaternion.clone();
+      orbit(camera, tmp.copy(S.pos).setY(S.pos.y + 1.5 * HERO_K), 6.2, 0.8, dt);
+      if (e < 1) { if (e < 0.5) { camera.position.copy(p0); camera.quaternion.copy(q0); } S.fade = 1 - Math.abs(e * 2 - 1); if (e < 0.02) S.fade = 0; }
+    }
+    final.uniforms.uOpen.value = 1 - smooth(0, 1.5, t);
+    camera.fov = 44 + 6 * e; camera.updateProjectionMatrix();
+    if (t > 5.6) {
+      S.mode = 'walk'; S.walkT = 20; S.safe.copy(S.pos); S.camInit = true; S.fade = 0; S.grip = 0;
+      body.classList.remove('is-cine');
+      tx('Returned. Not on record', 5);
+    }
+  }
+
+  // ── the ship comes apart ───────────────────────────────────────────────
+  // where a body can stand: the floor you start on while it lasts, else the nearest flat ledge of the structure
+  const LEDGES = [[88, 384], [120, 300], [178, 216], [236, 143]], foot = new THREE.Vector3();
+  function footing(p, out) {
+    if (floorAlive() && p.distanceTo(PLATFORM.center) < 600) return out.copy(SPAWN);
+    let best = Infinity;
+    const L = local(p).clone();
+    for (const [h, R] of LEDGES) for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
+      const u = clamp((sx * L.x - sz * L.z) / 2, -(R / 2 - 14), R / 2 - 14);
+      foot.set(SP.x + sx * (R / 2 + u), SP.y + h + 1, SP.z + sz * (R / 2 - u));
+      const g = groundAt(foot);
+      if (g === null || Math.abs(g - SP.y - h) > 1 || solid(tmp3.copy(foot).setY(g + 1.4))) continue;
+      const d = foot.distanceTo(p);
+      if (d < best) { best = d; out.copy(foot).setY(g); }
+    }
+    return best < Infinity ? out : gatePoint(-20, 0, out);
+  }
+  const wreckAt = new THREE.Vector3(), wreckN = new THREE.Vector3(), wreckLook = new THREE.Vector3();
+  function destroy(n, k) {
+    if (S.mode !== 'ship') return;
+    S.mode = 'wreck'; S.wreckT = 0; S.slow = 0.1;
+    wreckAt.copy(S.sh.pos); wreckN.copy(n); wreckLook.copy(S.sh.pos);
+    if (ship.wreck) ship.wreck({ vel: S.sh.vel, n, k }); else setMat(0);
+    S.sh.boost = 0; S.sh.want = 0; S.sh.land = 0; S.sh.mat = 0; S.sh.matV = 0;
+    const at = S.sh.pos;
+    fx.emit({ at, n: 420, vel: tmp3.copy(n).multiplyScalar(9).addScaledVector(S.sh.vel, 0.2), spread: 34, grav: 3, drag: 0.7, life: 2.6, size: 0.12, color: [4.2, 2.1, 0.8], colorJ: 0.6 });
+    fx.emit({ at, n: 160, vel: tmp3.copy(n).multiplyScalar(6), spread: 13, drag: 0.9, life: 5, size: 1.5, color: [0.13, 0.12, 0.11] });
+    fx.emit({ at, n: 90, vel: tmp3.copy(n).multiplyScalar(4), spread: 9, drag: 1.4, life: 1.1, size: 1.6, color: [2.2, 0.8, 0.25] });
+    fx.emit({ at, n: 260, spread: 22, drag: 0.5, life: 3.4, size: 0.07, color: [1.6, 1.8, 2.0] });       // glass
+    ext.flash(at, 1.3, 1, 0.62, 0.34); ext.slabs.burst(tmp.copy(at).addScaledVector(n, -4), 5, tmp3.copy(n).multiplyScalar(7), 14);
+    S.shake = 1.6; setPrompt(''); setHelp(''); txEl.classList.remove('on'); cancelLater(); clearTimeout(txTimer);
+    body.classList.add('is-cine');
+    sfx.ship(false, 0, 0); sfx.wreck();
+  }
+  // each piece meets the same stone the ship did (ship.wreck asks, per part)
+  const wn = new THREE.Vector3();
+  ship.wreckHit = (p, v, rad) => {
+    const L = local(p), R = structureRadius(Math.abs(L.y));
+    if (R > 0 && Math.abs(L.x) + Math.abs(L.z) < R + rad) {
+      const g = topAt(L); if (g !== null && L.y > g - 6 && v.y < 0) return wn.set(0, 1, 0);
+      return wn.set(Math.sign(L.x) || 1, 0, Math.sign(L.z) || 1).normalize();
+    }
+    if (floorAlive() && p.y < rad && p.y > -4 && Math.hypot(p.x - PLATFORM.center.x, p.z - PLATFORM.center.z) < PLATFORM.R) return wn.set(0, 1, 0);
+    return null;
+  };
+  function wrecking(dt, rdt) {
+    S.wreckT += rdt;
+    const t = S.wreckT;
+    S.slow = t < 0.9 ? 0.1 + 0.08 * t : lerp(0.17, 1, smooth(0.9, 2.6, t));
+    // the camera lets go of it: it drifts back off the wall and watches the pieces leave
+    wreckLook.addScaledVector(S.sh.vel, dt * 0.35); S.sh.vel.multiplyScalar(Math.exp(-dt * 0.8));
+    camera.position.addScaledVector(wreckN, rdt * 2.6).addScaledVector(UP, rdt * 0.7);
+    for (let i = 0; i < 6 && camInside(camera.position); i++) camera.position.addScaledVector(wreckN, 1.5);
+    m4.lookAt(camera.position, wreckLook, UP); q4.setFromRotationMatrix(m4);
+    camera.quaternion.slerp(q4, damp(1.6, rdt));
+    camera.fov = lerp(camera.fov, 25, damp(1.3, rdt)); camera.updateProjectionMatrix();
+    shakeCam(rdt);
+    final.uniforms.uGlitch.value = t < 0.16 ? 0.35 : t < 1.1 && Math.random() < 0.05 ? 0.25 : 0;
+    S.fade = smooth(3.7, 4.5, t);
+    if (t > 4.6) {
+      final.uniforms.uGlitch.value = 0; S.slow = 1;
+      footing(wreckAt, S.pos);
+      S.mode = 'wake'; S.actT = 0; S.safe.copy(S.pos); S.vel.set(0, 0, 0); S.vy = 0; S.grounded = true; S.climb = false; S.landT = 9; S.camInit = false;
+      // looking out, a little toward the star, with what is left of it burning between you and the edge
+      tmp.copy(S.pos).sub(SP).setY(0).normalize().addScaledVector(tmp2.copy(U.uSunDir.value).setY(0).normalize(), 0.9);
+      S.yaw = S.yawT = S.facing = Math.atan2(-tmp.x, -tmp.z); S.pitch = S.pitchT = 0.1;
+      pyre.copy(S.pos).addScaledVector(fwd(S.facing), 8.5).addScaledVector(right(S.facing), 4.2); pyre.y = (groundAt(tmp.copy(pyre).setY(S.pos.y + 1)) ?? S.pos.y - 1) + 0.5; S.pyreT = 26;
+      ext.slabs.burst(pyre, 0.9, tmp.set(0, 0.04, 0), 7, 1);
+      hero.root.position.copy(S.pos); hero.root.rotation.y = S.facing; hero.root.visible = true; setDissolve(1);
+      hero.animate(0, 0.016, S.t, { crouch: 1 }); hero.root.updateMatrixWorld(true); sampleHero();
+      sfx.merge(true);
+    }
+  }
+  const m4 = new THREE.Matrix4(), q4 = new THREE.Quaternion();
+  // what is left burns for a while, and lights you
+  const pyre = new THREE.Vector3(), pyreV = new THREE.Vector3();
+  function burn(dt) {
+    if (!(S.pyreT > 0) || C.active()) return;
+    S.pyreT -= dt; const k = smooth(0, 6, S.pyreT), dp = S.pos.distanceTo(pyre);
+    if (dp < 60 && Math.random() < dt * 16 * k) sfx.crackle(0.5 * k / (1 + dp * 0.06));
+    pyreV.set((Math.random() - 0.5) * 1.4, 2.6, (Math.random() - 0.5) * 1.4);
+    fx.emit({ at: tmp.copy(pyre).add(pyreV.clone().multiplyScalar(0.12)), n: Math.random() < k ? 3 : 1, vel: pyreV, spread: 0.7, grav: -1.4, drag: 1.1, life: 0.7, size: 0.34, color: [3.2, 1.15, 0.3], colorJ: 0.3 });
+    if (Math.random() < 0.5) fx.emit({ at: pyre, n: 1, vel: pyreV, spread: 1.6, grav: -1.2, drag: 0.5, life: 3.4, size: 0.045, color: [4, 1.7, 0.5] });
+    if (Math.random() < 0.35) fx.emit({ at: tmp.copy(pyre).setY(pyre.y + 1.6), n: 1, vel: pyreV, spread: 0.5, grav: -0.5, drag: 0.4, life: 4, size: 1.5, color: [0.05, 0.045, 0.045] });
+    ext.flash(tmp.copy(pyre).setY(pyre.y + 1.4), k * (0.16 + 0.1 * Math.sin(S.t * 17) * Math.sin(S.t * 7.3) + 0.05 * Math.random()), 1, 0.46, 0.16);
+  }
+  // thrown clear: the body gathers itself on the nearest ground, on its knees, and gets up
+  function waking(dt) {
+    S.actT += dt;
+    const t = S.actT;
+    S.fade = 1 - smooth(0.1, 1.1, t);
+    if (t < 1.5) fx.emit({ n: Math.round(1500 * dt), at: tmp.copy(S.pos).addScaledVector(fwd(S.facing), 5).setY(S.pos.y + 9), spread: 6, to: () => heroPts[(Math.random() * heroPts.length) | 0], arc: 3, life: 0.9, lifeJ: 0.3, size: 0.045, color: Math.random() < 0.6 ? MOTE : EMBER });
+    setDissolve(1 - smooth(0.7, 2.1, t));
+    S.crouch = 1 - smooth(2.0, 3.6, t);
+    hero.root.position.copy(S.pos); hero.root.rotation.y = S.facing;
+    hero.animate(0, dt, S.t, { crouch: S.crouch });
+    orbit(camera, tmp2.copy(S.pos).setY(S.pos.y + 1.5), 5.2, 0.9, dt);
+    if (t > 3.7) { body.classList.remove('is-cine'); landed(); S.told.add('board'); tx('Vessel lost. You were not', 5); }
+  }
+
   function startEnd() {
+    $('#walkout').hidden = false;
     S.mode = 'end';
     S.endT = 0;
     $('#chapter').classList.remove('on');
@@ -489,7 +692,8 @@ async function init() {
   function reset() {
     cancelLater();
     C.reset();
-    Object.assign(S, { mode: 'walk', walkT: 0, yaw: 0, pitch: 0.06, yawT: 0, pitchT: 0.06, facing: 0, reveal: 0, flood: 0, descent: 0, chapter: -1, endT: 0, crumbleT: -1, vy: 0, grounded: true, fade: 0, camInit: false, climb: false, shake: 0, dip: 0, crouch: 0, prepT: -1, landT: 9, dynoT: -1, callT: -1, call: null });
+    Object.assign(S, { mode: 'walk', walkT: 0, yaw: 0, pitch: 0.06, yawT: 0, pitchT: 0.06, facing: 0, reveal: 0, flood: 0, descent: 0, chapter: -1, endT: 0, crumbleT: -1, vy: 0, grounded: true, fade: 0, camInit: false, climb: false, shake: 0, dip: 0, crouch: 0, prepT: -1, landT: 9, dynoT: -1, callT: -1, call: null, slow: 1, wreckT: 0, dmg: 0, gunT: 0, grip: 0, shove: 0, fray: 0, noEnter: false, exitT: 0, exitBy: null, pyreT: 0 });
+    ship.mend?.(); ship.damage?.(0); shots.clear(); ext.slabs.reset(); portalOff(); ext.portal.calm(0); final.uniforms.uGlitch.value = 0;
     S.pos.copy(SPAWN); S.safe.copy(SPAWN); S.vel.set(0, 0, 0);
     S.sh.pos.copy(SHIP_SPAWN); S.sh.vel.set(0, 0, 0); S.sh.yaw = 0.5; S.sh.want = 1; S.sh.boost = 0; S.sh.kneel = 0; S.sh.mat = 1; S.sh.matV = 0; S.sh.merge = 0;
     setMat(1); setDissolve(0); fx.clear();
@@ -615,6 +819,7 @@ async function init() {
     S.landT += dt;
     // a hard landing holds you while you rise out of it; a throw slows you
     if (S.landK > 0.6 && S.landT < 0.9) want.set(0, 0, 0);
+    if (S.shove > 0.55) want.set(0, 0, 0);
     const moving = want.lengthSq() > 0;
     if (moving) want.normalize().multiplyScalar(S.callT >= 0 ? 1.2 : k('ShiftLeft', 'ShiftRight') ? 5.4 : 2.1);
     // weight: slow to get going, slow to stop; in the air you keep what you had
@@ -648,7 +853,7 @@ async function init() {
       if (S.fade >= 1) { S.pos.copy(S.safe); S.vel.set(0, 0, 0); S.vy = 0; S.fallT = 0; S.grounded = true; S.camInit = false; once('fell', () => tx('Signal recovered', 3)); }
     } else S.fade = Math.max(0, S.fade - dt * 0.8);
     const sp = Math.hypot(S.vel.x, S.vel.z);
-    if (sp > 0.25) S.facing = lerpAngle(S.facing, Math.atan2(-S.vel.x, -S.vel.z), damp(S.grounded ? 4.5 : 1.5, dt));
+    if (sp > 0.25 && S.shove < 0.15) S.facing = lerpAngle(S.facing, Math.atan2(-S.vel.x, -S.vel.z), damp(S.grounded ? 4.5 : 1.5, dt));
     S.crouch = Math.max(0, S.crouch - dt * 1.6);
     hero.root.position.copy(S.pos);
     hero.root.rotation.y = S.facing;
@@ -658,9 +863,36 @@ async function init() {
     const half = Math.floor(hero.phase * 2);
     if (S.grounded && sp > 0.4 && half !== S.lastHalf) { sfx.step(false, sp > 3.5); if (sp > 3.5) S.shake = Math.max(S.shake, 0.09); }
     S.lastHalf = half;
-    if (inT && gf.d > 34) startEnter('foot');
+    if (gf.d < -1 || !inT) S.noEnter = false;
+    throat(inT ? gf.d : 0, dt);
+    if (inT && gf.d > 50 && !S.noEnter) startEnter('foot');
     return sp;
   }
+  // the throat has a hold on you: the deeper, the more of the light winds itself round the head. And it breathes out:
+  // each front that runs up from the end hits the body, shoves it back, takes a little of it along.
+  let lastFront = 999, lastD = 0;
+  function throat(d, dt) {
+    const deep = S.noEnter ? 0 : smooth(9, 48, d), F = PU.uFront.value;
+    if (d > 7 && lastD <= 7 && !S.noEnter) ext.portal.breathe(); // it notices you at the threshold
+    lastD = d;
+    S.grip = lerp(S.grip, deep * 0.92, damp(deep > S.grip ? 1.6 : 2.6, dt));
+    PU.uDeep.value = deep * 0.55; PU.uLineK.value = deep * 0.5;
+    if (d > 1 && lastFront > d && F <= d && F < 900 && !S.noEnter) {
+      S.fronts = (S.fronts ?? 0) + 1; S.shove = 1; S.fray = 0.35 + 0.65 * deep;
+      S.vel.addScaledVector(GATE.out, 5.5 + 5 * deep);
+      S.shake = Math.max(S.shake, 0.5 + deep * 0.6); S.crouch = Math.max(S.crouch, 0.55 + 0.3 * deep);
+      const pts = sampleHero();
+      fx.emit({ n: 90 + (deep * 260) | 0, at: () => pts[(Math.random() * pts.length) | 0], vel: tmp3.copy(GATE.out).multiplyScalar(9 + 8 * deep), spread: 3.2, drag: 0.8, grav: -0.4, life: 1.1, size: 0.03, color: Math.random() < 0.5 ? [3.6, 1.1, 0.25] : [0.7, 1.4, 3.4], colorJ: 0.4 });
+      sfx.front(0.45 + 0.55 * deep);
+      once('front', () => tx('Do not stand in the light', 4));
+    }
+    lastFront = F;
+    S.shove = Math.max(0, S.shove - dt * 1.5); S.fray = Math.max(0, S.fray - dt * 1.15);
+    setDissolve(S.fray * 0.34);
+    final.uniforms.uDrag.value = S.grip * 0.22 + S.shove * S.shove * 0.65;
+    sfx.hum(S.grip);
+  }
+
   // inside the drawing: flat paper floor, a room
   function walkIn(dt) {
     const want = wishDir();
@@ -719,7 +951,7 @@ async function init() {
   // ── the ship ───────────────────────────────────────────────────────────
   function shipCam(dist, dt) {
     const target = tmp3.copy(S.sh.pos).setY(S.sh.pos.y + 2);
-    orbit(camera, target, dist, 0, dt, true, 5);
+    orbit(camera, target, dist, 0, dt, true, 5 + S.sh.vel.length() * 0.045); // a loose hand, but it does not lose it at full drive
     camera.lookAt(target.addScaledVector(fwd(S.yaw), 30).setY(target.y + Math.sin(S.pitch) * 30 + dist * 0.1));
     shakeCam(dt);
   }
@@ -751,6 +983,39 @@ async function init() {
     if (sh.vel.length() > cap) sh.vel.setLength(lerp(sh.vel.length(), cap, damp(2, dt)));
     sh.pos.addScaledVector(sh.vel, dt);
   }
+  const gunP = new THREE.Vector3(), gunD = new THREE.Vector3();
+  function guns(dt) {
+    S.gunT -= dt;
+    if (!firing() || S.gunT > 0) return;
+    S.gunT = 0.135; const i = (S.barrel ^= 1);
+    if (ship.muzzle) ship.muzzle(i, gunP); else gunP.copy(S.sh.pos).addScaledVector(right(S.sh.yaw), i ? 1.7 : -1.7).addScaledVector(fwd(S.sh.yaw), 5).setY(S.sh.pos.y - 1);
+    // both barrels converge on what the sight covers
+    camera.getWorldDirection(gunD);
+    const t = rayStructure(tmp.copy(camera.position).sub(SP), gunD, 2200, nTmp);
+    gunD.multiplyScalar(t > 60 ? t : 1100).add(camera.position).sub(gunP).normalize();
+    shots.fire(gunP, gunD);
+    ship.recoil?.(i);
+    fx.emit({ at: gunP, n: 5, vel: tmp3.copy(gunD).multiplyScalar(14).add(S.sh.vel), spread: 2.5, drag: 3, life: 0.35, size: 0.09, color: [3.4, 2.2, 1.2] });
+    S.sh.vel.addScaledVector(gunD, -0.35); S.shake = Math.max(S.shake, 0.045); S.sh.kickV.x += 0.05;
+    ext.flash(gunP, 0.12, 1, 0.8, 0.6);
+    sfx.shot(i);
+    $('#sight').classList.toggle('kick');
+  }
+  // what drifts has weight: the hull meets it like stone, and it gives way more
+  const sN = new THREE.Vector3();
+  function meetSlabs() {
+    for (const b of ext.slabs.list) {
+      if (b.dead > 0 || ext.slabs.pull) continue;
+      const R = b.r * 0.86 + 3.4;
+      if (Math.abs(b.pos.y - S.sh.pos.y) > R || sN.subVectors(S.sh.pos, b.pos).lengthSq() > R * R) continue;
+      const d = sN.length() || 1; sN.divideScalar(d);
+      const hard = -S.sh.vel.dot(sN);
+      S.sh.pos.addScaledVector(sN, R - d);
+      if (hard > 8) ext.slabs.hit(b, tmp3.copy(sN).negate(), hard / 14);
+      hitSurface(nTmp.copy(sN), 3.4, b.L < 9 ? 0.4 : 0.8);
+      if (S.mode !== 'ship') return;
+    }
+  }
   const shakeV = new THREE.Vector3();
   function shakeCam(dt) {
     const s = S.shake + S.sh.boost * 0.05 * (S.mode === 'ship' ? 1 : 0);
@@ -761,6 +1026,7 @@ async function init() {
   }
   function shipPhysics(dt) {
     const sh = S.sh;
+    if (ship.wrecked) { ship.animate(dt, S.t, 0, groundAt, { boost: 0, thrust: 0, kneel: 0 }); return 0; } // only pieces now
     sh.pos.y = clamp(sh.pos.y, -1800, 2400);
     if (sh.pos.length() > 7000) sh.pos.setLength(7000);
     tmp.copy(sh.pos).sub(SP);
@@ -775,6 +1041,7 @@ async function init() {
         hitSurface(nTmp.copy(tmp).sub(tmp2).normalize(), 5);
       }
     }
+    if (S.mode === 'ship') { meetSlabs(); if (S.mode !== 'ship') return 0; }
     // ground: it settles when slow and close, and never sinks into it
     const g = groundAt(tmp.copy(sh.pos));
     const idle = !(k('KeyW', 'KeyS', 'KeyA', 'KeyD', 'Space', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'));
@@ -807,16 +1074,24 @@ async function init() {
     if (sh.matV) { sh.mat = clamp(sh.mat + sh.matV * dt, 0, 1); if (sh.mat === 0 || sh.mat === 1) sh.matV = 0; setMat(sh.mat); }
     if (!acting) sh.merge = Math.max(0, sh.merge - dt * 1.5);
     ship.merge?.(sh.merge);
+    ship.pilot?.(S.mode === 'board' || S.mode === 'leave' ? smooth(0.1, 0.5, sh.merge) : flying ? 1 : 0);
     ship.heart.scale.setScalar(lerp(ship.heart.scale.x, 1, damp(3, dt)));
     ship.crystalU.uGlow.value = lerp(ship.crystalU.uGlow.value, S.mode === 'ship' ? 1 : acting ? 0.7 : 0.2, damp(2, dt));
+    if (S.dmg > 0.3 && sh.mat >= 1) {
+      sh.kickV.y += Math.sin(S.t * 2.1) * S.dmg * dt * 0.8;
+      const n = ship.wounds?.(woundPts) ?? 0;
+      if (n && Math.random() < dt * 14 * S.dmg) fx.emit({ at: woundPts[(Math.random() * n) | 0], n: 5, vel: tmp3.copy(sh.vel).multiplyScalar(0.6), spread: 5, grav: 6, life: 0.7, size: 0.05, color: [3.6, 1.7, 0.6] });
+      if (n && Math.random() < dt * 22 * S.dmg) fx.emit({ at: woundPts[(Math.random() * n) | 0], n: 1, vel: tmp3.copy(sh.vel).multiplyScalar(0.5), spread: 1, life: 2.6, size: 0.9, color: [0.07, 0.065, 0.06], drag: 0.6 });
+    }
     const sp01 = clamp(sh.vel.length() / 140, 0, 1);
     if (S.mode === 'ship') sfx.ship(true, sp01, sh.boost);
     if (S.mode === 'ship' && floorAlive() && sh.pos.y > HOVER + 5) crumble();
     return sp01;
   }
   // the hull meets something: slide along it when glancing, ring and bounce when it is hit hard
-  const contact = new THREE.Vector3(), localN = new THREE.Vector3();
-  function hitSurface(n, reach) {
+  const contact = new THREE.Vector3(), localN = new THREE.Vector3(), woundPts = Array.from({ length: 4 }, () => new THREE.Vector3());
+  const LETHAL = 58; // m/s into the face: flat out without boost, or anything with it
+  function hitSurface(n, reach, mass = 1) {
     const sh = S.sh;
     const vn = sh.vel.dot(n);
     if (vn >= 0) return;
@@ -824,6 +1099,16 @@ async function init() {
     contact.copy(sh.pos).addScaledVector(n, -reach);
     if (hard > 10 && sh.crashCd <= 0) {
       const k = clamp((hard - 10) / 70, 0, 1);
+      if (S.mode === 'ship' && !C.active()) {
+        S.dmg = Math.min(1, S.dmg + (0.08 + k * 0.62) * mass);
+        if (hard * mass > LETHAL || S.dmg >= 1) {
+          sh.vel.addScaledVector(n, -vn * 1.25).multiplyScalar(0.5);
+          fx.crater(contact, n, 9, 1); S.dip = 1;
+          destroy(n, k); return;
+        }
+        ship.damage?.(S.dmg);
+        if (S.dmg > 0.55) once('hurt' + Math.floor(S.dmg * 10), () => tx('Hull open', 3));
+      }
       sh.crashCd = 0.35;
       sh.vel.addScaledVector(n, -vn * 1.35).multiplyScalar(0.72);
       // the hit turns the hull away from the face it struck
@@ -838,6 +1123,7 @@ async function init() {
       fx.emit({ at: contact, n: 40 + k * 160, vel: tmp3.copy(n).multiplyScalar(3), spread: 6 + k * 6, grav: -0.3, drag: 1.6, life: 2.4, size: 0.6, color: [0.12, 0.11, 0.14] });
       if (k > 0.2) fx.crater(contact, n, 2 + k * 4, k);
       fx.wave(contact, n, 8 + k * 18, 0.4 + k * 0.6);
+      if (S.dmg > 0.3) sfx.hull(S.dmg);
       sfx.crash(k);
     } else {
       // glancing: shed what pushes into the stone, keep the rest, throw sparks if it scrapes fast
@@ -859,7 +1145,7 @@ async function init() {
 
   // ── HUD ────────────────────────────────────────────────────────────────
   let hudT = 0;
-  const r1 = $('#r-k1'), v1 = $('#r-v1'), v2 = $('#r-v2'), v3 = $('#r-v3');
+  const r1 = $('#r-k1'), v1 = $('#r-v1'), v2 = $('#r-v2'), v3 = $('#r-v3'), k3 = $('#r-k3'), gauge = $('#gauge i');
   const km = (d) => (d > 1000 ? `${(d / 1000).toFixed(2)} km` : `${Math.round(d)} m`);
   // the hint: a red mark on the opening, pinned to the screen edge when it is out of view.
   // Comes on by itself after 35 s of searching, or at once with H.
@@ -880,18 +1166,20 @@ async function init() {
     const off = behind || Math.abs(x) > 0.86 || Math.abs(y) > 0.74; // inside the readouts and the prompts
     if (off) { const k = 1 / Math.max(Math.abs(x) / 0.86, Math.abs(y) / 0.74, 1e-3); x *= k; y *= k; }
     beacon.style.transform = `translate(${((x + 1) / 2) * innerWidth}px, ${((1 - y) / 2) * innerHeight}px)`;
+    beacon.classList.toggle('off', off);
     beacon.style.setProperty('--a', off ? `${Math.atan2(-x, -y)}rad` : '0rad');
     beaconD.textContent = km(d);
   }
   function hud(dt) {
     hint(dt);
+    body.classList.toggle('is-flying', S.mode === 'ship' && S.sh.land < 0.5 && !C.active());
     hudT -= dt;
     if (hudT > 0) return;
     hudT = 0.1;
     const sig = (0.0041 + Math.sin(S.t * 0.7) * 0.0003 + Math.random() * 0.0001).toFixed(4);
-    if (S.mode === 'inside' || S.mode === 'end') {
+    if (S.mode === 'inside' || S.mode === 'end' || S.mode === 'exit') {
       r1.textContent = 'File'; v1.textContent = `${Math.max(S.chapter + 1, 0)}/4`;
-      v2.textContent = '—'; v3.textContent = 'Held';
+      v2.textContent = '—'; k3.textContent = 'Signal'; v3.textContent = 'Held'; v3.style.color = '';
     } else {
       const p = S.mode === 'ship' || (S.mode === 'enter' && S.enterBy === 'ship') ? S.sh.pos : S.pos;
       const toGate = S.told.has('board');
@@ -899,10 +1187,15 @@ async function init() {
       v1.textContent = km(toGate ? gateDist(p) : Math.hypot(p.x - SP.x, p.z - SP.z));
       const alt = Math.round(p.y - SP.y);
       v2.textContent = `${alt > 0 ? '+' : alt < 0 ? '−' : ''}${Math.abs(alt)} m`;
-      v3.textContent = `${sig} Hz`;
+      const hurt = S.mode === 'ship' && S.dmg > 0.02;
+      k3.textContent = hurt ? 'Hull' : 'Signal'; v3.textContent = hurt ? `${Math.max(1, Math.round((1 - S.dmg) * 100))} %` : `${sig} Hz`;
+      v3.style.color = hurt && S.dmg > 0.5 ? 'var(--signal)' : '';
+      gauge.style.setProperty('--y', `${(((p.y - SP.y) * 1.2) % 60 + 60) % 60}px`);
     }
-    if (S.mode === 'walk') setPrompt(S.climb ? '<span><b>W</b>Climb</span><span><b>Shift</b>Leap</span><span><b>Space</b>Let go</span>' : nearShip() && S.sh.mat >= 1 ? '<span><b>E</b>Board</span>' : S.told.has('board') && S.sh.pos.distanceTo(S.pos) > 60 ? '<span><b>Q</b>Call the ship</span>' : '');
-    else if (S.mode === 'ship') setPrompt((S.sh.land > 0.92 ? '<span><b>W A S D</b>Lift off</span><span><b>E</b>Leave</span>' : '<span><b>Space</b>Rise</span><span><b>C</b>Sink</span><span><b>Shift</b>Boost</span>') + C.prompt());
+    v1.dataset.m = v1.textContent; v2.dataset.m = v2.textContent; v3.dataset.m = v3.textContent;
+    if (S.mode === 'walk') setPrompt(S.climb ? '<span><b>W</b>Climb</span><span><b>Shift</b>Leap</span><span><b>Space</b>Let go</span>' : nearShip() && S.sh.mat >= 1 ? '<span><b>E</b>Board</span>' : S.told.has('board') && (S.sh.mat <= 0 || S.sh.pos.distanceTo(S.pos) > 60) ? '<span><b>Q</b>Call the ship</span>' : '');
+    else if (S.mode === 'ship') setPrompt((S.sh.land > 0.92 ? '<span><b>W A S D</b>Lift off</span><span><b>E</b>Leave</span>' : '<span><b>Space</b>Rise</span><span><b>C</b>Sink</span><span><b>Shift</b>Boost</span>' + (C.active() ? '' : `<span><b>${freeLook ? 'X' : 'Click'}</b>Fire</span>`)) + C.prompt());
+    else if (S.mode === 'inside') setPrompt('<span><b>E</b>Cut a way out</span>');
     else setPrompt('');
   }
   function chapter(i) {
@@ -911,7 +1204,7 @@ async function init() {
     el.classList.remove('on');
     setTimeout(() => {
       el.querySelector('.num').textContent = CHAPTERS[i][0];
-      el.querySelector('h2').textContent = CHAPTERS[i][1];
+      decode(el.querySelector('h2'), CHAPTERS[i][1], 700);
       el.querySelector('p').textContent = CHAPTERS[i][2];
       el.classList.add('on');
     }, 500);
@@ -928,12 +1221,12 @@ async function init() {
     const dt = Math.min(timer.getDelta(), 0.05);
     frameTimes.push(dt);
     if (frameTimes.length > 120) frameTimes.shift();
-    if (!S.paused) { S.t += dt; update(dt); }
+    if (!S.paused) { S.t += dt * S.slow; update(dt * S.slow, dt); }
     render();
     requestAnimationFrame(frame);
   }
 
-  function update(dt) {
+  function update(dt, rdt) {
     U.uTime.value = S.t;
     final.uniforms.uTime.value = S.t;
     S.yaw = lerpAngle(S.yaw, S.yawT, damp(22, dt));
@@ -944,12 +1237,14 @@ async function init() {
       ext.floor.material.uniforms.uCrumble.value = S.crumbleT;
       if (S.crumbleT > 26) ext.floor.visible = false;
     }
-    if (S.mode !== 'walk') S.fade = Math.max(0, S.fade - dt);
+    if (!['walk', 'wreck', 'wake', 'emerge'].includes(S.mode)) S.fade = Math.max(0, S.fade - dt);
+    if (S.mode !== 'walk' && S.mode !== 'enter' && S.mode !== 'emerge' && S.grip > 0) { S.grip = 0; portalOff(); }
     switch (S.mode) {
       case 'boot': {
         const a = S.t * 0.012;
-        camera.position.set(380 + Math.sin(a) * 120, 40 + Math.sin(S.t * 0.1) * 4, 2350 - a * 200);
-        camera.lookAt(0, 560, 0);
+        // the star right behind it: an eclipse, off to the right of the words
+        camera.position.set(1345 + Math.sin(a) * 30, 300 + Math.sin(S.t * 0.1) * 4, 2380 - a * 160);
+        camera.lookAt(-120, 560, 0);
         hero.root.position.copy(S.pos);
         hero.animate(0, dt, S.t);
         shipPhysics(dt);
@@ -988,6 +1283,8 @@ async function init() {
       case 'ship': {
         flyShip(dt);
         const sp01 = shipPhysics(dt);
+        if (S.mode !== 'ship') break;
+        guns(dt);
         shipCam(21 + sp01 * 6 + S.sh.boost * 5, dt);
         if (S.heroCam) S.heroCam();
         camera.fov = lerp(camera.fov, 50 + sp01 * 9 + S.sh.boost * 16, damp(2, dt));
@@ -1005,26 +1302,61 @@ async function init() {
         camera.fov = lerp(camera.fov, 50, damp(2, dt)); camera.updateProjectionMatrix();
         break;
       }
+      case 'wreck': { shipPhysics(dt); wrecking(dt, rdt); break; }
+      case 'wake': { shipPhysics(dt); waking(dt); heroLights(); shakeCam(dt); break; }
+      case 'emerge': { shipPhysics(dt); emerging(dt); heroLights(); break; }
+      case 'exit': {
+        // through the tear: the black in it comes up and takes the page
+        S.exitT += dt;
+        const e = smooth(0, 1.25, S.exitT);
+        S.pos.addScaledVector(fwd(S.facing), 2.6 * dt);
+        inside.player.root.position.copy(S.pos); inside.player.root.rotation.y = S.facing; inside.player.animate(2.2, dt, S.t);
+        inside.camera.position.lerp(tmp.copy(S.exitBy).setY(1.7), damp(1 + e * 5, dt));
+        inside.dark = smooth(0.5, 1.25, S.exitT);
+        if (S.exitT > 1.45) { inside.dark = 0; startEmerge(); }
+        break;
+      }
       case 'enter': {
         S.enterT += dt;
         const inward = tmp.copy(GATE.out).negate();
         const face = Math.atan2(GATE.out.x, GATE.out.z);
+        const t = S.enterT;
         if (S.enterBy === 'ship') {
           S.sh.vel.lerp(inward.multiplyScalar(26), damp(2, dt));
           S.sh.pos.addScaledVector(S.sh.vel, dt);
           shipPhysics(dt);
           shipCam(20, dt);
-        } else {
-          S.pos.addScaledVector(inward, 2.4 * dt);
-          hero.root.position.copy(S.pos);
-          hero.root.rotation.y = lerpAngle(hero.root.rotation.y, face, damp(4, dt));
-          hero.animate(2.4 / HERO_K, dt, S.t);
-          S.yawT = lerpAngle(S.yawT, face, damp(2, dt));
-          orbit(camera, tmp2.copy(S.pos).setY(S.pos.y + 1.5), 4.2, 0, dt);
-          heroLights();
+          PU.uDeep.value = smooth(0, 2, t); final.uniforms.uDrag.value = smooth(0.4, 2.8, t) * 0.7;
+          final.uniforms.uOpen.value = smooth(0.8, 3.0, t);
+          if (t > 3.2) goInside();
+          break;
         }
-        final.uniforms.uOpen.value = smooth(0.4, 2.8, S.enterT);
-        if (S.enterT > 3) goInside();
+        // on foot, the last of it, close: the head in profile, the light wound round it, the body going to threads
+        S.pos.addScaledVector(inward, 0.95 * dt * (1 - smooth(3.4, 4.4, t)));
+        S.facing = lerpAngle(S.facing, face, damp(4, dt));
+        hero.root.position.copy(S.pos); hero.root.rotation.y = S.facing;
+        hero.animate((0.95 / HERO_K) * (1 - smooth(3.4, 4.4, t)), dt, S.t);
+        S.yaw = S.yawT = lerpAngle(S.yawT, face, damp(2, dt));
+        S.grip = lerp(S.grip, 1, damp(2.2, dt));
+        PU.uClose.value = smooth(0, 0.8, t);
+        PU.uDeep.value = lerp(PU.uDeep.value, 1, damp(1.4, dt)); PU.uLineK.value = lerp(PU.uLineK.value, 0.5 + smooth(3, 5, t) * 2.5, damp(3, dt));
+        { // the camera comes round from behind the shoulder to the cheek
+          const a = lerp(0.35, 1.72, smooth(0, 3.6, t)), r = lerp(3.4, 1.18, smooth(0, 2.4, t)) - smooth(3, 5.2, t) * 0.20;
+          tmp2.copy(S.pos).setY(S.pos.y + 1.93);
+          camWant.copy(tmp2).addScaledVector(fwd(face), -Math.cos(a) * r).addScaledVector(right(face), Math.sin(a) * r).setY(tmp2.y + 0.06 + 0.1 * Math.sin(t * 0.7));
+          camera.position.lerp(camWant, damp(t < 0.6 ? 3 : 7, dt));
+          m4.lookAt(camera.position, tmp2.addScaledVector(fwd(face), 0.10 + 0.12 * smooth(1.5, 3.5, t)), UP); q4.setFromRotationMatrix(m4);
+          camera.quaternion.slerp(q4, damp(t < 0.6 ? 4 : 10, dt));
+          S.shake = Math.max(S.shake, 0.02 + 0.06 * smooth(2.5, 5, t)); shakeCam(dt);
+          camera.fov = lerp(camera.fov, 40, damp(1.4, dt)); camera.updateProjectionMatrix();
+        }
+        const d = smooth(3.3, 5.3, t);
+        setDissolve(d * 0.72);
+        if (t > 1) { const pts = sampleHero(); fx.emit({ n: Math.random() < (30 + 420 * d) * dt % 1 ? 1 + ((30 + 420 * d) * dt | 0) : (30 + 420 * d) * dt | 0, at: () => pts[(Math.random() * pts.length) | 0], vel: tmp3.copy(GATE.out).multiplyScalar(1.6 + 4 * d), spread: 0.9, drag: 0.6, life: 0.9, size: 0.007, color: Math.random() < 0.8 ? [2.6, 0.62, 0.10] : [0.35, 0.8, 2.4], colorJ: 0.5 }); }
+        final.uniforms.uDrag.value = 0.10 + 0.10 * smooth(0.5, 3, t) + 0.7 * d;
+        final.uniforms.uOpen.value = smooth(4.3, 5.7, t);
+        heroLights();
+        if (t > 5.9) goInside();
         break;
       }
       case 'inside': {
@@ -1035,6 +1367,8 @@ async function init() {
         sfx.pen(S.reveal < 1 ? 0.8 : clamp(sp / 4, 0, 1) * 0.35);
         const i = inside.chapters.findLastIndex((c) => S.pos.z < c.z);
         if (i > S.chapter) chapter(i);
+        const way = inside.wayOut(S.pos);
+        if (way) { startExit(way); break; }
         if (S.pos.z < -206 && Math.abs(S.pos.x) < 14) startEnd();
         break;
       }
@@ -1061,22 +1395,48 @@ async function init() {
         break;
       }
     }
-    if (S.mode !== 'inside' && S.mode !== 'end') fx.update(dt, camera, bufH.y);
+    const indoors = S.mode === 'inside' || S.mode === 'end' || S.mode === 'exit';
+    if (!indoors) { fx.update(dt, camera, bufH.y); shots.update(dt); }
     final.uniforms.uFade.value = S.fade;
     // the line and the gate wake as you come close
-    const p = S.mode === 'ship' || S.mode === 'enter' ? S.sh.pos : S.pos;
+    const aboard = S.mode === 'ship' || S.mode === 'wreck' || S.mode === 'collapse' || (S.mode === 'enter' && S.enterBy === 'ship');
+    const p = aboard ? S.sh.pos : S.pos;
     tmp.copy(p).sub(SP);
     const dLine = Math.hypot(tmp.y, Math.max(Math.abs(tmp.x) + Math.abs(tmp.z) - 500, 0) * Math.SQRT1_2);
     U.uLine.value = (1 + clamp(1 - dLine / 700, 0, 1) * 0.5) * (0.9 + 0.1 * Math.sin(S.t * 0.9));
-    ext.lineGlow.intensity = clamp(1 - dLine / 900, 0, 1) * 1.2e4;
+    ext.lineGlow.intensity = clamp(1 - dLine / 900, 0, 1) * 4.5e3;
+    // flying, the subject's key light follows the ship instead: over the camera's shoulder, so the enamel reads white
+    if (aboard) {
+      key.distance = 90; key.intensity = 95 * (0.4 + 0.6 * U.uHaze.value); rim.intensity = 0;
+      key.position.copy(camera.position).addScaledVector(UP, 9).addScaledVector(right(S.yaw), -8); key.target.position.copy(S.sh.pos);
+    } else key.distance = 20;
     ext.uGate.value = (0.8 + 0.2 * Math.sin(S.t * 1.7)) * (1 + (S.mode === 'enter' ? S.enterT : 0));
-    ext.update(S.t, dt, camera);
+    if (!indoors) {
+      ext.follow(p);
+      // the mass between you and the star takes the light off you too
+      const t = rayStructure(tmp, SUN, 1400, wn);
+      S.sunK = lerp(S.sunK, t > 0 && structureRadius(Math.abs(tmp.y)) > 0 ? 0.03 : t > 0 ? 0.12 : 1, damp(3, dt));
+      ext.sun.intensity = 4.2 * S.sunK * (1 - S.grip) * U.uHaze.value;
+      // the halo: where the body is, how tight it holds
+      PU.uBody.value.set(S.pos.x, S.pos.y, S.pos.z, 1); if (S.grip > 0) { hero.headWorld(PU.uHead.value); PU.uHead.value.y += 0.115 * HERO_K; } PU.uYaw.value = S.facing;
+      if (S.mode === 'walk' || S.mode === 'enter' || S.mode === 'emerge') PU.uGrip.value = S.enterBy === 'ship' && S.mode === 'enter' ? 0 : S.grip;
+      ext.haloLight.intensity = S.grip * (1.6 + 0.9 * Math.sin(S.t * 9)); ext.haloLight.position.set(S.pos.x + Math.cos(S.t * 2.6) * 0.75, S.pos.y + 2.05, S.pos.z + Math.sin(S.t * 2.6) * 0.75);
+      ext.haloLight.color.setRGB(...(Math.sin(S.t * 2.6 + 1) > 0 ? [1, 0.42, 0.16] : [0.3, 0.55, 1]));
+      // the lamp under the nose
+      // on foot it is the small one on the head, and it goes where you look (on a wall, drawn back: or it would light a coin of it)
+      const flying = S.mode === 'ship' && !ship.wrecked && ship.lamps, afoot = S.mode === 'walk' || S.mode === 'wake';
+      if (flying) { ship.lamps(lampO); U.uLampPos.value.copy(lampO.pos); U.uLampDir.value.copy(lampO.dir); }
+      else if (afoot) { hero.headWorld(U.uLampPos.value).addScaledVector(UP, S.climb ? 1.1 : 0.35); if (S.climb) U.uLampPos.value.addScaledVector(fwd(S.facing), -4); U.uLampDir.value.copy(fwd(S.climb ? S.facing : S.yaw)).addScaledVector(UP, S.climb ? 0.12 : clamp(S.pitch - 0.16, -0.7, 0.8)).normalize(); }
+      U.uLampK.value = lerp(U.uLampK.value, flying ? (S.dmg > 0.3 && Math.random() < S.dmg * 0.25 ? 0.2 : 1) : afoot ? (S.climb ? 1.1 : 0.5) * (1 - S.grip) : 0, damp(6, dt));
+      ext.update(S.t, dt, camera, bufH.y);
+      burn(dt);
+    }
     C.frame(dt);
   }
 
   function render() {
     if (C.skip()) return;
-    if (S.mode === 'inside' || S.mode === 'end') {
+    if (S.mode === 'inside' || S.mode === 'end' || S.mode === 'exit') {
       inside.update(S.t, 0, { reveal: S.reveal, flood: S.flood, descent: S.descent, yaw: S.yaw, pitch: S.pitch });
       inside.render();
     } else {
@@ -1143,7 +1503,9 @@ async function init() {
       floodRed: () => { goInside(); S.reveal = 1; S.pos.set(0, 0, -207); startEnd(); S.endT = 15.6; },
       floodBlack: () => { goInside(); S.reveal = 1; S.pos.set(0, 0, -207); startEnd(); S.endT = 20.8; },
       endcard: () => { goInside(); S.pos.set(0, 0, -207); startEnd(); S.endT = 26; },
-      hero: () => { stand(SPAWN.clone(), 0, 0.06); S.heroCam = () => { camera.position.set(S.pos.x - 1.6, 1.25, S.pos.z - 2.6); camera.lookAt(S.pos.x, 0.95, S.pos.z); }; },
+      hero: () => { stand(SPAWN.clone(), 0, 0.06); S.heroCam = () => { camera.position.set(S.pos.x - 1.9, 1.5, S.pos.z - 3.1); camera.lookAt(S.pos.x, 1.15, S.pos.z); }; },
+      heroBack: () => { stand(SPAWN.clone(), 0.2, 0.06); S.heroCam = () => { camera.position.set(S.pos.x + 1.6, 1.7, S.pos.z + 3.4); camera.lookAt(S.pos.x, 1.2, S.pos.z); }; },
+      heroFace: () => { stand(SPAWN.clone(), 0, 0.06); S.heroCam = () => { camera.position.set(S.pos.x - 1.3, 2.0, S.pos.z - 0.1); camera.lookAt(S.pos.x, 1.96, S.pos.z); }; },
       heroBlack: () => { setSkin('black'); shots.hero(); },
       heroWalk: () => { stand(SPAWN.clone(), -Math.PI / 2, 0.06); keys.add('KeyW'); S.heroCam = () => { camera.position.set(S.pos.x, 1.0, S.pos.z + 4.2); camera.lookAt(S.pos.x, 0.9, S.pos.z); }; },
       heroRun: () => { stand(SPAWN.clone(), -Math.PI / 2, 0.06); keys.add('KeyW'); keys.add('ShiftLeft'); S.heroCam = () => { camera.position.set(S.pos.x, 1.0, S.pos.z + 5); camera.lookAt(S.pos.x, 0.9, S.pos.z); }; },
@@ -1152,10 +1514,10 @@ async function init() {
       board: () => { stand(new THREE.Vector3(4, 0, 1594), -0.6, 0.1); use(); S.sh.kneel = 1; window.__hold = () => { if (S.actT > 1.25) S.actT = 1.25; }; },
       leave: () => { S.crumbleT = -1; S.mode = 'ship'; sh.land = 1; sh.want = 1; S.told.add('board'); use(); S.sh.kneel = 1; aim(-0.9, 0.12); window.__hold = () => { if (S.actT > 1.5) S.actT = 1.5; }; },
       // ?shot=summon&at=1.4 — the call, held at that many seconds after the throw
-      summon: () => { stand(SPAWN.clone().add(new THREE.Vector3(-6, 0, 2)), 0.3, 0.12); S.facing = 0.3; S.yawT = S.yaw = 0.3; S.told.add('board'); setTimeout(() => callShip(), 300); const at = +(new URLSearchParams(location.search).get('at') ?? 2.6); S.heroCam = () => { camera.position.copy(S.pos).add(new THREE.Vector3(9, 3.5, 6)); camera.lookAt(S.pos.x - 2.5, S.pos.y + 2.4, S.pos.z - 7); }; window.__hold = () => {}; setTimeout(() => { S.paused = true; }, 300 + at * 1000); },
+      summon: () => { stand(SPAWN.clone().add(new THREE.Vector3(-6, 0, 2)), 0.3, 0.12); S.facing = 0.3; S.yawT = S.yaw = 0.3; S.told.add('board'); callShip(); S.heroCam = () => { camera.position.copy(S.pos).add(new THREE.Vector3(9, 3.5, 6)); camera.lookAt(S.pos.x - 2.5, S.pos.y + 2.4, S.pos.z - 7); }; window.__hold = () => {}; },
       crater: () => { stand(SPAWN.clone(), 0.4, 0.3); S.pos.y = 7; S.grounded = false; S.vy = -2; S.heroCam = () => { camera.position.set(S.pos.x - 4.5, 4.2, S.pos.z + 5.5); camera.lookAt(S.pos.x, 0.3, S.pos.z); }; setTimeout(() => { S.paused = true; }, 1500); },
       dyno: () => { S.crumbleT = 30; const p = SP.clone().add(new THREE.Vector3(46.4, 300, 46.4)); stand(p, Math.PI / 4 + 0.5, 0.15); S.pos.copy(p); S.facing = Math.PI / 4; S.told.add('board'); away(); startClimb(); setTimeout(() => { S.dynoQ = true; }, 400); setTimeout(() => { S.paused = true; }, 1050); },
-      crash: () => { S.crumbleT = 30; const p = SP.clone().add(new THREE.Vector3(85, 330, 85)); fly(p, Math.PI / 4, -0.05); sh.yaw = Math.PI / 4; sh.vel.copy(fwd(Math.PI / 4)).multiplyScalar(90); keys.add('KeyW'); setTimeout(() => keys.delete('KeyW'), 700); setTimeout(() => { S.paused = true; }, +(new URLSearchParams(location.search).get('at') ?? 0.82) * 1000); },
+      crash: () => { S.crumbleT = 30; const p = SP.clone().add(new THREE.Vector3(85, 330, 85)); fly(p, Math.PI / 4, -0.05); sh.yaw = Math.PI / 4; sh.vel.copy(fwd(Math.PI / 4)).multiplyScalar(90); keys.add('KeyW'); },
       climb: () => { S.crumbleT = 30; const p = SP.clone().add(new THREE.Vector3(48, 262, 48)); stand(p, Math.PI / 4, 0.25); S.facing = Math.PI / 4; S.told.add('board'); away(); keys.add('KeyW'); },
       climbHi: () => { S.crumbleT = 30; const p = SP.clone().add(new THREE.Vector3(46.4, 290, 46.4)); stand(p, Math.PI / 4 + 0.5, 0.15); S.pos.copy(p); S.facing = Math.PI / 4; S.told.add('board'); away(); startClimb(); keys.add('KeyW'); },
       boostRamp: () => { fly(new THREE.Vector3(-180, 300, 1150), -0.18, 0.02); S.crumbleT = 30; sh.vel.set(0, 0, -30); sh.yaw = -0.18; setTimeout(() => { keys.add('KeyW'); keys.add('ShiftLeft'); }, 300); S.heroCam = () => { camera.position.copy(sh.pos).add(new THREE.Vector3(18, 4, 4)); camera.lookAt(sh.pos.x, sh.pos.y - 1, sh.pos.z + 5); }; },
@@ -1165,16 +1527,30 @@ async function init() {
       ...Object.fromEntries([['cFire', 'fire'], ['cHole', 'hole'], ['cImplode3', 'implode', 0.3], ['cImplode7', 'implode', 0.7], ['cVoid', 'void'], ['cFail', 'fail'], ['cCard', 'card'], ['collapse', 't']].map(([n, st, x]) =>
         [n, () => { const from = new THREE.Vector3(-420, 700, -1250); fly(from, yawTo(from, new THREE.Vector3(-40, 640, -380)), -0.03); S.crumbleT = 30; shipCam(21, 1); C.fire();
           C.seek(C.stage(st, x ?? +new URLSearchParams(location.search).get('t')), st !== 't'); }])),
+      guns: () => { fly(new THREE.Vector3(-180, 420, 1150), -0.18, 0.12); S.crumbleT = 30; sh.vel.set(0, 0, -30); keys.add('KeyX'); },
+      gunWall: () => { const p = SP.clone().add(new THREE.Vector3(150, 330, 150)); fly(p, Math.PI / 4, -0.12); sh.yaw = Math.PI / 4; S.crumbleT = 30; keys.add('KeyX'); },
+      wreck: () => { S.crumbleT = 30; const p = SP.clone().add(new THREE.Vector3(95, 330, 95)); fly(p, Math.PI / 4, -0.05); sh.yaw = Math.PI / 4; sh.vel.copy(fwd(Math.PI / 4)).multiplyScalar(130); keys.add('KeyW'); keys.add('ShiftLeft'); },
+      throatAt: () => { S.crumbleT = 30; const d = +(new URLSearchParams(location.search).get('d') ?? 26); stand(G.clone().addScaledVector(OUT, -d), yawTo(G, G.clone().addScaledVector(OUT, -40)), 0.02); S.told.add('board'); away(); },
+      enterAt: () => { S.crumbleT = 30; stand(G.clone().addScaledVector(OUT, -48.5), yawTo(G, G.clone().addScaledVector(OUT, -60)), 0.02); S.told.add('board'); away(); keys.add('KeyW'); },
+      emergeAt: () => { goInside(); S.reveal = 1; startEmerge(); },
+      door: () => { goInside(); S.reveal = 1; S.pos.set(-2, 0, -24); aim(0.25, 0.02); cutDoor(); },
+      doorBack: () => { goInside(); S.reveal = 1; S.pos.set(1.5, 0, -7); aim(Math.PI, 0.02); },
       jumpSide: () => { stand(SPAWN.clone(), -Math.PI / 2, 0.06); keys.add('KeyW'); setTimeout(() => { S.jumpQ = true; }, 700); S.heroCam = () => { camera.position.set(S.pos.x, 1.6, S.pos.z + 7); camera.lookAt(S.pos.x, 1.8, S.pos.z); }; },
       heroShip: () => { stand(new THREE.Vector3(5.5, 0, 1594.5), -2.4, 0); S.facing = -1.0; S.heroCam = () => { camera.position.set(1.2, 1.1, 1599.5); camera.lookAt(10, 3.6, 1588); }; },
       boostRear: () => { shots.boostSide(); S.heroCam = () => { camera.position.copy(sh.pos).add(new THREE.Vector3(13, 5, 13)); camera.lookAt(sh.pos.x, sh.pos.y - 1, sh.pos.z - 2); }; },
       shipClose: () => { stand(new THREE.Vector3(-4, 0, 1601), -2.2, -0.05); S.heroCam = () => { camera.position.set(-6, 3.2, 1606); camera.lookAt(8.5, 1.4, 1591); }; },
     };
     shots[SHOT]?.();
+    // &at=seconds: played forward at 60 steps a second behind the picture, then held. The same frame every time
+    const step = (sec) => { for (let i = 0, n = Math.round(sec * 60); i < n; i++) { S.t += S.slow / 60; update(S.slow / 60, 1 / 60); } };
+    const until = new URLSearchParams(location.search).get('at');
+    if (until !== null) { step(+until); S.paused = true; }
+    window.__step = step;
     if (SHOT === 'boot') { body.classList.add('is-boot'); body.classList.remove('is-play'); S.mode = 'boot'; }
     window.__fps = () => 1 / (frameTimes.reduce((a, b) => a + b, 0) / frameTimes.length);
     window.__S = S; window.__cam = camera; window.__inside = inside; window.__T3 = THREE; window.__C = C; window.__shots = shots; // film capture (verify/film.mjs)
-    window.__keys = keys; window.__r = renderer; window.__dbg = { composer, ext, ship, hero, rim, key };
+    window.__keys = keys; window.__r = renderer;
   }
+  window.__cam = camera; window.__dbg = { composer, ext, ship, hero, rim, key, final }; // verify/play.mjs reads them
   requestAnimationFrame(frame);
 }

@@ -50,7 +50,7 @@ const HATCH = /* glsl */ `
 precision highp float;
 #define CREASE .0045
 uniform sampler2D tInk; uniform sampler2D tDepth;
-uniform vec2 uRes; uniform float uDpr, uBoil, uNear, uFar, uReveal, uFlood;
+uniform float uDark; uniform vec2 uRes; uniform float uDpr, uBoil, uNear, uFar, uReveal, uFlood;
 uniform vec2 uFocus, uPan;
 uniform vec3 cPaper, cBlue, cDeep, cRed, cRedDeep;
 varying vec2 vUv;
@@ -105,6 +105,13 @@ void main(){
 
   if (white > .5){
     col = mix(col, vec3(1.), .4);
+  } else if (white > .2){
+    // a tear in the page: behind it is outside. Black, and in the black the counted light of the throat
+    col = vec3(.018, .018, .022);
+    vec2 dq = px / vec2(17., 11.); float row = floor(dq.y), dx = dq.x + (h21(vec2(row, 3.)) - .5) * uBoil * .22 + h21(vec2(row, 8.)) * 9.;
+    vec2 f = vec2(fract(dx) - .5, fract(dq.y) - .5); float id = h21(vec2(floor(dx), row));
+    float hot = step(.45, id) * (.25 + .75 * n21(vec2(row * .7, uBoil * .3)));
+    col += hot * exp(-f.y * f.y * 60.) * (vec3(1., .9, .8) * exp(-f.x * f.x * 90.) + vec3(.1, .35, 1.) * exp(-pow((f.x - .2) * 7., 2.)) + vec3(1., .36, .06) * exp(-pow((f.x + .2) * 7., 2.)));
   } else if (red > .02){
     float r = red;
     // hard-keyed bodies (alpha .5..1, the rest of it = their drawn lines): lit = near-bare red, shadow = dense
@@ -162,6 +169,7 @@ void main(){
     k = max(k, smoothstep(.8, 1., fk));
     col = mix(col, vec3(.02, .02, .027), k);
   }
+  col = mix(col, vec3(.018, .018, .022), uDark);
   gl_FragColor = vec4(col, 1.);
 }`;
 
@@ -226,7 +234,7 @@ export function buildInterior(renderer, figures) {
   const last = fig(src.Hand, inkMaterial({ red: 1, amb: 0.1, fade: [1.0, 2.3] }), 14, new THREE.Vector3(0, 140, -214), Math.PI, -0.05);
 
   // you are drawn in white: the paper showing through, so you never merge with their red
-  const player = makeHumanoid(matWhite, matRed);
+  const player = makeHumanoid(matWhite, matWhite);
   scene.add(player.root);
 
   // lights: [x,y,z,radius], intensity
@@ -245,7 +253,7 @@ export function buildInterior(renderer, figures) {
       tInk: { value: target.texture }, tDepth: { value: target.depthTexture },
       uRes: { value: new THREE.Vector2(size.x, size.y) }, uDpr: { value: renderer.getPixelRatio() },
       uBoil: { value: 0 }, uNear: { value: camera.near }, uFar: { value: camera.far },
-      uReveal: { value: 0 }, uFlood: { value: 0 }, uFocus: { value: new THREE.Vector2() }, uPan: { value: new THREE.Vector2() },
+      uReveal: { value: 0 }, uFlood: { value: 0 }, uDark: { value: 0 }, uFocus: { value: new THREE.Vector2() }, uPan: { value: new THREE.Vector2() },
       cPaper: { value: hex('#F2EFE7') }, cBlue: { value: hex('#2B2FA8') }, cDeep: { value: hex('#14176B') },
       cRed: { value: hex('#E5483B') }, cRedDeep: { value: hex('#A3231C') },
     },
@@ -285,7 +293,34 @@ export function buildInterior(renderer, figures) {
   }
   const tmp = new THREE.Vector3();
 
+  // the ways out: the opening you came in by, still open behind you; and the one you cut yourself (E), wherever you are.
+  // A torn triangle, drawn round three times in red by someone in a hurry.
+  const matVoid = inkMaterial({ white: 0.34, amb: 0, side: THREE.DoubleSide }), matRedD = inkMaterial({ red: 1, amb: 0.5, side: THREE.DoubleSide });
+  const makeDoor = (seed, h, w) => {
+    const g = new THREE.Group(), R = (i) => { const x = Math.sin(seed * 91.7 + i * 47.3) * 43758.5; return x - Math.floor(x) - 0.5; };
+    const C = [[-w, -0.05], [w, 0.02], [0.12, h]], edge = [];
+    for (let e = 0; e < 3; e++) for (let i = 0; i < 11; i++) { const [a, b] = [C[e], C[(e + 1) % 3]], t = i / 11, j = i ? 0.13 : 0; edge.push([a[0] + (b[0] - a[0]) * t + R(e * 20 + i) * j, Math.max(e ? 0.02 : -0.04, a[1] + (b[1] - a[1]) * t + R(e * 20 + i + 99) * j)]); }
+    g.add(new THREE.Mesh(new THREE.ShapeGeometry(new THREE.Shape(edge.map(([x, y]) => new THREE.Vector2(x, y)))), matVoid));
+    for (let k = 0; k < 3; k++) for (let e = 0; e < 3; e++) {
+      const a = C[e], b = C[(e + 1) % 3], o = 0.10 + k * 0.10, ax = a[0] * (1 + o / 3) + R(k * 9 + e) * 0.35, ay = a[1] * (1 + o / 6) + (a[1] > 1 ? 0.25 + k * 0.12 : 0.02), bx = b[0] * (1 + o / 3) + R(k * 9 + e + 50) * 0.35, by = b[1] * (1 + o / 6) + (b[1] > 1 ? 0.25 + k * 0.12 : 0.02);
+      const L = Math.hypot(bx - ax, by - ay), m = new THREE.Mesh(new THREE.BoxGeometry(L * 1.05, 0.05 + 0.03 * ((k + e) % 2), 0.04), matRedD);
+      m.position.set((ax + bx) / 2, (ay + by) / 2, 0.03 + k * 0.01); m.rotation.z = Math.atan2(by - ay, bx - ax); g.add(m);
+    }
+    scene.add(g);
+    return g;
+  };
+  const way0 = makeDoor(1, 5.6, 2.9), way1 = makeDoor(7, 4.3, 2.0);
+  way0.position.set(0, 0, 8.6);
+  way1.scale.setScalar(1e-4); let cutK = 0, cutOn = false;
+
   return {
+    dark: 0,
+    door(on, at, yaw) { cutOn = on; cutK = 0; if (on) { way1.position.copy(at).setY(0); way1.rotation.y = yaw; } },
+    // through one of them? → where it is
+    wayOut(p) {
+      if (p.z > 7.2 && Math.abs(p.x) < 2.6) return way0.position;
+      return cutOn && cutK > 0.8 && Math.hypot(p.x - way1.position.x, p.z - way1.position.z) < 1.0 ? way1.position : null;
+    },
     scene, camera, player, chapters, last, contact, marks,
     lights: { setL, L, I },
     bounds: { x: 34, zMax: 8, zMin: -218 },
@@ -300,7 +335,9 @@ export function buildInterior(renderer, figures) {
     update(t, dt, state) {
       hu.uBoil.value = Math.floor(t * 6);
       hu.uReveal.value = state.reveal;
-      hu.uFlood.value = state.flood;
+      hu.uFlood.value = state.flood; hu.uDark.value = this.dark;
+      if (cutOn) cutK = Math.min(1, cutK + 1 / 55);
+      { const e = 1 - Math.pow(1 - cutK, 3); way1.scale.set(Math.max(e * e, 1e-4), Math.max(Math.min(1, e * 1.4), 1e-4), 1); if (!cutOn) way1.scale.setScalar(1e-4); }
       const p = player.root.position;
       // chapter II: the line draws itself down as you approach
       const g = THREE.MathUtils.clamp((-60 - p.z) / 26, 0, 1);

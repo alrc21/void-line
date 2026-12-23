@@ -3,7 +3,7 @@ import { chromium } from 'playwright';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-const root = new URL('../dist/', import.meta.url).pathname;
+const root = (process.env.DIST || new URL('../dist', import.meta.url).pathname) + '/', OUT = process.env.OUT || 'verify';
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.woff2': 'font/woff2', '.svg': 'image/svg+xml' };
 const csp = "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob:; connect-src 'self'; media-src blob: data:";
 const srv = http.createServer(async (req, res) => {
@@ -16,7 +16,8 @@ const srv = http.createServer(async (req, res) => {
   } catch { res.writeHead(404); res.end(); }
 }).listen(5300);
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal'] });
-const p = await b.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 2 });
+// at 2x the automated browser sends the mouse to doubled coordinates inside a sandboxed frame
+const p = await b.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
 const errs = [];
 p.on('console', m => (m.type() === 'error') && errs.push(m.text() + ' @ ' + m.location().url));
 p.on('pageerror', e => errs.push(e.message));
@@ -35,15 +36,16 @@ await p.mouse.move(700, 450); await p.mouse.down(); await p.mouse.move(900, 450,
 console.log('drag-look yaw change:', ((await S(() => __S.yaw)) - y0).toFixed(3));
 await p.keyboard.press('Escape'); await p.waitForTimeout(700);
 console.log('pause shown:', await S(() => document.querySelector('#pause').classList.contains('on')));
-await p.screenshot({ path: 'verify/sb-pause.png' });
+await p.screenshot({ path: `${OUT}/sb-pause.jpg`, type: 'jpeg', quality: 80 });
 await f.click('#resume'); await p.waitForTimeout(300);
 console.log('paused after resume:', await S(() => __S.paused));
 await p.setViewportSize({ width: 1100, height: 760 }); await p.waitForTimeout(800);
-await p.screenshot({ path: 'verify/sb-resize-out.png' });
+await p.screenshot({ path: `${OUT}/sb-resize-out.jpg`, type: 'jpeg', quality: 80 });
 await S(() => { __S.crumbleT = 30; __S.pos.set(180, 708, 180); __S.vel.set(0, 0, 0); __S.yaw = __S.yawT = Math.PI / 4; __S.told.add('board'); });
-await p.keyboard.down('ShiftLeft'); await p.keyboard.down('KeyW'); await p.waitForTimeout(12000); await p.keyboard.up('KeyW'); await p.keyboard.up('ShiftLeft'); await p.waitForTimeout(800);
+await p.keyboard.down('ShiftLeft'); await p.keyboard.down('KeyW'); await f.waitForFunction(() => __S.mode === 'inside', null, { timeout: 45000 }).catch(() => {}); await p.keyboard.up('KeyW'); await p.keyboard.up('ShiftLeft'); await p.waitForTimeout(800);
 console.log('mode after the opening:', await S(() => __S.mode));
-await p.setViewportSize({ width: 1500, height: 940 }); await p.waitForTimeout(3000);
-await p.screenshot({ path: 'verify/sb-resize-in.png' });
+console.log('sounds decoded:', await S(() => window.__clips?.() ?? 'n/a'), '| marks font:', await S(() => [...document.fonts].filter((f) => f.family.includes('Void Marks')).map((f) => f.status).join()));
+await p.setViewportSize({ width: 1500, height: 940 }); await p.waitForTimeout(2000);
+await p.screenshot({ path: `${OUT}/sb-resize-in.jpg`, type: 'jpeg', quality: 80 });
 console.log(errs.length ? 'ERRORS:\n' + errs.join('\n') : 'no console errors');
 await b.close(); srv.close();

@@ -206,7 +206,7 @@ export function makeCollapse(d) {
   };
   const endEl = document.querySelector('#end');
   const END = ['.e1', '.e2', '.label'].map((s) => endEl.querySelector(s));
-  const orig = { wm: hud.wm.innerHTML, dt: hud.dt.map((e) => e.textContent), end: END.map((e) => e.textContent), gateLight: ext.gateLight.intensity, fog: U.uFogDensity.value };
+  const orig = { wm: hud.wm.innerHTML, dt: hud.dt.map((e) => e.textContent), end: END.map((e) => e.textContent), gateLight: ext.gateLight.intensity, fog: U.uFogDensity.value, mirror: ext.floor.material.uniforms.uMirror?.value.w ?? 0 };
   let run = null, aimT = -1, aimOk = null;
   const ray = new THREE.Raycaster(), hits = [], center = new THREE.Vector2();
   const targets = [...Object.values(ext.parts), ext.gate];
@@ -407,6 +407,11 @@ export function makeCollapse(d) {
     // the hole lights the ship from behind: the old line light, moved
     ext.lineGlow.position.copy(r.H);
     ext.lineGlow.intensity = struck && !over ? discK * 3.2e4 : 0;
+    // and everything that was only there because it was: what drifts, the shapes far off, the lit dust, the star
+    ext.slabs.pull = struck ? { at: r.H, reach: reach * 2.4, gone: over, k: sm(0.6, 5, tau) } : null;
+    U.uFar.value = 1 - sm(3, 11, tau);
+    U.uHaze.value = 1 - sm(T.gone - 0.3, T.gone + 2.6, tau);
+    if (ext.floor.material.uniforms.uMirror) ext.floor.material.uniforms.uMirror.value.w = struck ? 0 : orig.mirror;
     U.uFogDensity.value = orig.fog * (1 - 0.6 * sm(0, 3, tau));   // the air clears: you see all of it go
     ext.sky.material.uniforms.uStars.value = 1 - sm(T.gone + 1, T.fail0 - 1, tau) * 0.92;
     // the lens follows the seed in flight, then is the hole
@@ -508,6 +513,8 @@ export function makeCollapse(d) {
   }
 
   function reset() {
+    ext.slabs.pull = null; U.uFar.value = U.uHaze.value = 1;
+    if (ext.floor.material.uniforms.uMirror) ext.floor.material.uniforms.uMirror.value.w = orig.mirror;
     run = null; S.cl = null; S.stutter = false;
     setGone(false);
     shards.visible = false;
