@@ -4,3 +4,6 @@ verify/*.png
 blender/vendor/
 type/.venv/
 type/src/
+*.orig
+__pycache__/
+.DS_Store
