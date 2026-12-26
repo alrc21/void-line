@@ -37,7 +37,8 @@ button { font: inherit; color: inherit; background: none; border: 0; cursor: poi
 .btn:focus-visible { outline: none; }
 .btn:disabled { color: var(--ash); cursor: progress; }
 .btn:disabled::after { transform: scaleX(var(--p, 0)); opacity: .6; }
-.skin { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--s2); } /* on a narrow screen the plates go on to a second line: none is ever out of reach */
+.skin { display: flex; align-items: flex-end; gap: var(--s2); }
+@media (max-width: 720px) { .skin { flex-wrap: wrap; } } /* on a narrow screen the plates go on to a second line: none is ever out of reach */
 .skin .label { color: var(--ash); width: 64px; padding-bottom: 2px; }
 .skin button { font: var(--t-label); letter-spacing: var(--track-label); text-transform: uppercase; color: var(--ash); display: grid; gap: 8px; justify-items: start; padding: 0; transition: color var(--mid); }
 .skin img { display: block; height: 76px; width: auto; opacity: .42; filter: grayscale(.7); outline: 1px solid var(--rule); outline-offset: -1px; transition: opacity var(--mid), filter var(--mid); } /* a plate from the file: the one chosen is the one in colour */
