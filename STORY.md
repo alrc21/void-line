@@ -64,6 +64,15 @@ And Void Marks: the writing this was found in. It is a real cipher, not decorati
 Everything on screen was in marks first: titles and transmissions turn into English from the left as they are read, and each readout keeps the original under the translation. `type/marks.py` draws it.
 The frame has surveyor's crosses, a gauge for the angle of the head, ink that did not register, a torn strip of paper for the chapter card.
 
+## The top — two glasses (v6)
+
+At the very top stands an instrument: a copper mast, a crystal sail and two glass spheres. Each sphere holds a planet; walking into one takes you there, on foot. On the far side the same glass waits, with the void small inside it: that is the way back.
+
+- First planet, the opening under the arch: `It has been open all along`
+- Second planet, the giant over the dunes: `No distance on record`
+- Asking for the ship there (Q): `No vessel answers from here`
+- The readout changes to `Way back` (metres to the glass) and `Signal: None`.
+
 ## The other ending — NULL ENTRY
 From the ship, with the structure in the sights: `F — UNMAKE`. A seed of collapsed matter leaves the nose (a bead that bends the light around it)
 and strikes where you aimed. A singularity opens there: a black horizon, a ring of light that went once around it, a disc of matter

@@ -1,9 +1,12 @@
 import * as THREE from 'three';
+import { makeCape } from './cape.js';
 
-// The avatar: a faceted mannequin (rigid parts, origins on the joints). Two layers drive it:
+// The avatar: a faceted mannequin (rigid parts, origins on the joints). Three layers drive it:
 // 1. motion capture — a hidden Mixamo skeleton plays idle / walk / run; each part copies its bone's rotation
 //    relative to the shared T-pose (both rigs are exported in T-pose, facing -Z);
-// 2. a procedural body on top — jump, landing, climbing, the dyno and the throw are poses solved with
+// 2. the gait — cadence and stance follow laws of speed (not the clip's), every foot is locked to a point of the
+//    ground for its stance and flies a low arc to the next one; the capture keeps the spine and the arms;
+// 3. a procedural body on top — jump, landing, climbing, the dyno and the throw are poses solved with
 //    two-bone IK (aim + hinge, so every limb's roll is set), hands and feet oriented explicitly,
 //    and springs on the upper body for the weight that follows a move.
 
@@ -17,7 +20,8 @@ const MAP = {
 };
 
 let ASSETS = null;
-export function setHumanoidAssets(avatarGltf, motionGltf) { ASSETS = { avatarGltf, motionGltf }; }
+// look: the chosen subject (src/subjects/<id>.js, see roster.js)
+export function setHumanoidAssets(avatarGltf, motionGltf, look = { skin: 'white', dome: true }) { ASSETS = { avatarGltf, motionGltf, look }; }
 
 // ── dissolve: the body comes apart from the extremities inward, along noise, with a thin lit edge ──
 // one uniform shared by every patched material (both skins, the visor). aRest = the vertex in the rest pose,
@@ -150,27 +154,32 @@ const TH = {
 const WALL = -0.25; // a climbed wall's plane in body space (main keeps the body 0.3 m off the face)
 
 export function makeHumanoid(mat, visorMat) {
-  const { avatarGltf, motionGltf } = ASSETS;
-  mat ??= SKIN.white();
+  // mat given: every mesh wears it (the drawing inside). Otherwise the subject's own look: the v5 suit (look.skin),
+  // or the PBR materials its glb came with, each patched once so the body can come apart.
+  const { avatarGltf, motionGltf, look } = ASSETS;
+  mat ??= look.skin ? SKIN[look.skin]() : null;
+  const own = (o) => { const m = o.material; if (!m.userData.voidOwn) { m.userData.voidOwn = true; dissolvable(m); look.tune?.(m, o); } return m; };
   const root = new THREE.Group();
   const body = avatarGltf.scene.clone(true);
   root.add(body);
   const seg = {};
   body.traverse((o) => {
-    if (o.isMesh) { o.material = mat; seg[o.name] = o; }
+    if (o.isMesh) { o.material = mat ?? own(o); seg[o.name] = o; }
   });
   for (const o of Object.values(seg)) { // the colour attribute is ours, not a tint
     const g = o.geometry; o.castShadow = o.receiveShadow = true;
-    if (g.attributes.color) { g.setAttribute('aMat', g.attributes.color); g.deleteAttribute('color'); }
+    if (look.skin && g.attributes.color) { g.setAttribute('aMat', g.attributes.color); g.deleteAttribute('color'); }
   }
-  // the dome over the head, seated in the collar (kept under its old name: main.js leaves its material alone)
-  const hb = (seg.head.geometry.boundingBox ?? (seg.head.geometry.computeBoundingBox(), seg.head.geometry.boundingBox));
-  const visor = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28, 0, Math.PI * 2, 0, Math.PI * 0.78), visorMat ?? domeMaterial());
-  visor.scale.set(0.152, 0.192, 0.160);
-  visor.geometry.scale(0.152, 0.192, 0.160); visor.scale.set(1, 1, 1);
-  visor.position.set((hb.min.x + hb.max.x) / 2, hb.max.y - 0.155, (hb.min.z + hb.max.z) / 2 + 0.004);
-  visor.renderOrder = 3;
-  seg.head.add(visor);
+  // the dome over the head, seated in the collar (the v5 suit only; kept under its old name: main.js leaves its material alone)
+  let visor = null;
+  if (look.dome) {
+    const hb = (seg.head.geometry.boundingBox ?? (seg.head.geometry.computeBoundingBox(), seg.head.geometry.boundingBox));
+    visor = new THREE.Mesh(new THREE.SphereGeometry(1, 40, 28, 0, Math.PI * 2, 0, Math.PI * 0.78), visorMat ?? domeMaterial());
+    visor.geometry.scale(0.152, 0.192, 0.160);
+    visor.position.set((hb.min.x + hb.max.x) / 2, hb.max.y - 0.155, (hb.min.z + hb.max.z) / 2 + 0.004);
+    visor.renderOrder = 3;
+    seg.head.add(visor);
+  }
 
   // the driver rig, turned to face -Z like the body
   const driverRoot = new THREE.Group();
@@ -203,15 +212,16 @@ export function makeHumanoid(mat, visorMat) {
     J0.push(new THREE.Vector3().setFromMatrixPosition(m));
   }
   const J = (n) => J0[I[n]];
-  // the rest pose in body space on the (shared) geometry, once: the dissolve's noise field
-  const bakeRest = (g, j) => {
+  // the rest pose in body space on the (shared) geometry, once: the dissolve's noise field. Every mesh, the extras a subject hangs on its parts too
+  const bakeRest = (o) => {
+    const g = o.geometry;
     if (g.attributes.aRest) return;
+    const m = new THREE.Matrix4().multiplyMatrices(bodyInv, o.matrixWorld), v = new THREE.Vector3();
     const p = g.attributes.position, a = new Float32Array(p.count * 3);
-    for (let i = 0; i < p.count; i++) { a[i * 3] = p.getX(i) + j.x; a[i * 3 + 1] = p.getY(i) + j.y; a[i * 3 + 2] = p.getZ(i) + j.z; }
+    for (let i = 0; i < p.count; i++) v.fromBufferAttribute(p, i).applyMatrix4(m).toArray(a, i * 3);
     g.setAttribute('aRest', new THREE.BufferAttribute(a, 3));
   };
-  for (const o of order) bakeRest(o.geometry, J(o.name));
-  bakeRest(visor.geometry, J('head').clone().add(visor.position));
+  body.traverse((o) => { if (o.isMesh) bakeRest(o); });
 
   const hips = bone.pelvis;
   const hipRest = hips.getWorldPosition(new THREE.Vector3());
@@ -278,7 +288,7 @@ export function makeHumanoid(mat, visorMat) {
 
   const _q = new THREE.Quaternion(), _e = new THREE.Euler(0, 0, 0, 'YXZ');
   const _a = new THREE.Vector3(), _b = new THREE.Vector3(), _c = new THREE.Vector3(), _d = new THREE.Vector3(), _n = new THREE.Vector3(), _m = new THREE.Matrix4();
-  const pelOff = new THREE.Vector3();
+  const pelOff = new THREE.Vector3(), _qh = new THREE.Quaternion();
 
   // a target for a limb's end joint (wrist / ankle): (x,y,z) in frame f (-1 = body space; else that part's frame, around its joint),
   // the middle joint pushed toward the pole (body space), the forearm turned by tw. x is given for the right side and mirrored.
@@ -390,29 +400,145 @@ export function makeHumanoid(mat, visorMat) {
     }
   }
 
-  let phase = 0, sp = 0, lean = 0, turn = 0, lastYaw = null;
-  const w = { idle: 1, walk: 0, run: 0 }, target = { idle: 1, walk: 0, run: 0 };
+  // ── the gait ── lengths in body metres, places in the world. phase runs 0..1 over two steps: the left foot lands at 0, the right at 0.5
+  const H0 = J('footL').y, TOE = 0.165, HEEL = 0.06, LEG = legL.l1 + legL.l2; // the boot is rigid: it rolls over its heel and its toe
+  const lin = (x, K, V) => { if (x <= K[0]) return V[0]; for (let i = 1; i < K.length; i++) if (x <= K[i]) return mix(V[i - 1], V[i], (x - K[i - 1]) / (K[i] - K[i - 1])); return V[V.length - 1]; };
+  // by speed (m/s, scale taken out): steps a minute, and the part of the cycle a foot stays down
+  const G_SP = [0, 0.7, 1.3, 2.0, 2.8, 4.35, 6], G_SPM = [70, 90, 106, 128, 143, 160, 172], G_DUTY = [0.72, 0.65, 0.62, 0.50, 0.38, 0.275, 0.24];
+  // p = the ankle's shadow on the ground when the foot is flat; q = where it left; pit = the foot's pitch (+ = heel up)
+  const mkFoot = (L, off, hz) => ({ L, off, hz, on: true, s: 1, d0: 0.6, rate: 2, p: new THREE.Vector3(), q: new THREE.Vector3(), yaw: 0, yq: 0, over: false, sl: 0, slq: 0, pit: 0, pq: 0, lift: 0, a: new THREE.Vector3(), t: new THREE.Vector3(), n: new THREE.Vector3() });
+  const FT = [mkFoot(legL, 0, -0.04), mkFoot(legR, 0.5, 0.05)];
+  const falls = { n: 0, at: new THREE.Vector3(), v: 0, brake: 0, side: 1 }; // the last footfall, for the sound, the dust and the camera
+  const V = new THREE.Vector3(), AC = new THREE.Vector3(), last = new THREE.Vector3(), _g = new THREE.Vector3(), _t = new THREE.Vector3(), _bq = new THREE.Quaternion();
+  let seen = false, fresh = true, going = false, yawV = 0, drop = 0, rel = 0, rise = 0, up = 0, kr = 0, kw = 0, hill = 0, ground = null, af = 0, ar = 0;
+  const wrapA = (a) => Math.atan2(Math.sin(a), Math.cos(a));
+  const under = (x, z) => { const y = root.position.y, g = ground ? ground(x, y, z) : null; return g === null || Math.abs(g - y) > 1.3 ? y : g; };
+  // where a foot goes: under the body as it will be in tr seconds, ahead along the way it moves; braking reaches further out, a turn plants outside it
+  function footfall(F, tr, stance, out) {
+    const k = root.scale.y || 1, P = root.position, v = Math.hypot(V.x, V.z), yaw = root.rotation.y + clampR(yawV * tr, 0.7);
+    const dx = v > 0.15 ? V.x / v : -Math.sin(yaw), dz = v > 0.15 ? V.z / v : -Math.cos(yaw), along = AC.x * dx + AC.z * dz;
+    let ahead = v * stance * mix(0.37, 0.29, kr) - along * 0.028;
+    ahead = clampR(ahead, 0.42 * k) * (1 - 0.35 * Math.max(0, hill));
+    const h = tr * tr * 0.5, rx = Math.cos(yaw), rz = -Math.sin(yaw), side = mix(0.115, mix(0.075, 0.05, kr), kw) * F.L.s * k - clampR((AC.x * rx + AC.z * rz) * 0.016, 0.07 * k) * kw, fz = F.hz * k * (1 - kw);
+    const lat = (dx * rx + dz * rz) * ahead, cut = clampR(lat, 0.07 * k) - lat; // the way it moves and the way it faces part in a turn: the legs do not splay after it
+    out.set(P.x + V.x * tr + AC.x * h + dx * ahead + rx * (side + cut) + Math.sin(yaw) * fz, 0, P.z + V.z * tr + AC.z * h + dz * ahead + rz * (side + cut) + Math.cos(yaw) * fz);
+    out.y = under(out.x, out.z);
+    return yaw - F.L.s * mix(0.13, 0.05, kw); // toes a little out
+  }
+  const clampR = (x, m) => (x < -m ? -m : x > m ? m : x);
+  function slopeAt(p, yaw) { // the ground's pitch along the foot; an edge is not a slope
+    if (!ground) return 0;
+    const k = root.scale.y || 1, d = 0.2 * k, up = under(p.x - Math.sin(yaw) * d, p.z - Math.cos(yaw) * d) - p.y;
+    return Math.abs(up) > d * 1.4 ? 0 : Math.atan2(up, d);
+  }
+  function plant(F, loud) {
+    F.on = true; F.s = 1; F.lift = 0; F.over = false;
+    if (loud) { falls.n++; falls.at.copy(F.p); falls.v = Math.hypot(V.x, V.z); falls.brake = falls.v > 0.2 ? -(AC.x * V.x + AC.z * V.z) / falls.v : 0; falls.side = F.L.s; }
+  }
+  function lift(F, d) { F.on = false; F.s = 0; F.d0 = d; F.q.copy(F.p); F.yq = F.yaw; F.slq = F.sl; F.pq = F.pit; }
+  // the boot's ankle, toe and sole directions in body space, from its place, pitch and lift
+  function place(F, pit) {
+    const k = root.scale.y || 1, sl = F.sl, cy = Math.cos(F.yaw), sy = Math.sin(F.yaw), c = Math.cos(pit), s = Math.sin(pit), cs = Math.cos(sl), ss = Math.sin(sl);
+    // f = along the ground, u = off it; toe = f cos - u sin, up = u cos + f sin
+    const fx = -sy * cs, fy = ss, fz = -cy * cs, ux = sy * ss, uy = cs, uz = cy * ss;
+    F.t.set(fx * c - ux * s, fy * c - uy * s, fz * c - uz * s);
+    F.n.set(-ux * c - fx * s, -uy * c - fy * s, -uz * c - fz * s);
+    const pv = pit > 0 ? TOE : -HEEL;
+    F.a.set(fx * pv, fy * pv + F.lift, fz * pv).addScaledVector(F.t, -pv).addScaledVector(F.n, -H0).multiplyScalar(k).add(F.p).sub(root.position).divideScalar(k);
+    F.a.applyQuaternion(_bq); F.t.applyQuaternion(_bq); F.n.applyQuaternion(_bq);
+  }
+  // one frame of the feet; sp = the speed the caller gives, V = what the root really did
+  function gaitStep(dt, sp, own) {
+    const P = root.position, k = root.scale.y || 1, yaw = root.rotation.y;
+    _g.copy(P).sub(last); last.copy(P);
+    if (!seen || Math.hypot(_g.x, _g.z) > 1.2 || Math.abs(_g.y) > 1.6) { seen = true; fresh = true; V.set(0, 0, 0); AC.set(0, 0, 0); rise = up = 0; yawV = 0; lastYaw = yaw; }
+    else if (dt > 1e-4) {
+      _t.copy(V); const a = Math.min(1, dt * 30);
+      V.x += (_g.x / dt - V.x) * a; V.z += (_g.z / dt - V.z) * a;
+      const b = Math.min(1, dt * 9); AC.x += ((V.x - _t.x) / dt - AC.x) * b; AC.z += ((V.z - _t.z) / dt - AC.z) * b;
+      const al = Math.hypot(AC.x, AC.z); if (al > 8) { AC.x *= 8 / al; AC.z *= 8 / al; }
+      yawV += (wrapA(yaw - lastYaw) / dt - yawV) * Math.min(1, dt * 14); lastYaw = yaw;
+      // a step up is climbed by the legs, not by the floor: the body follows the ground's height (and keeps up with a steady slope)
+      if (own) rise = up = 0; else { up += (_g.y / dt - up) * Math.min(1, dt * 5); rise -= (_g.y - up * dt) / k; rise *= Math.exp(-dt * 9); rise = clampR(rise, 0.45); }
+      const hv = Math.hypot(V.x, V.z); hill += ((own || hv < 0.3 ? 0 : clampR(up / hv, 1)) - hill) * Math.min(1, dt * 6); // the slope along the way: + climbs
+    }
+    const cy = Math.cos(yaw), sy = Math.sin(yaw);
+    af = (-AC.x * sy - AC.z * cy) / k; ar = (AC.x * cy - AC.z * sy) / k;
+    // pushing off or braking, the steps come quicker than the speed alone would ask
+    const spm = lin(sp + Math.min(Math.hypot(af, ar), 5) * 0.24 * kw, G_SP, G_SPM) * (1 + 0.3 * Math.abs(hill)), duty = lin(sp, G_SP, G_DUTY) * (1 + (hill > 0 ? 0.25 : 0.12) * hill), T = 120 / spm;
+    if (own) { fresh = true; phase = (phase + dt / T * 0.5) % 1; return; } // off the ground: the poses have the legs
+    const move = going ? sp > 0.12 : sp > 0.16;
+    if (fresh) {
+      // back on the ground: moving, the left foot has just come down and the right is on its way; still, both are where the landing put them
+      fresh = false; going = move;
+      const L = FT[0], R = FT[1];
+      if (move) { phase = 0.01; L.yaw = footfall(L, 0, duty * T, L.p); L.sl = slopeAt(L.p, L.yaw); L.pit = 0; plant(L, false);
+        R.yaw = footfall(R, 0, 0, R.p); R.p.addScaledVector(V, -0.5 * duty * T); R.pit = 0.6; lift(R, 0.35); }
+      else for (const F of FT) { F.yaw = footfall(F, 0, 0, F.p); F.sl = slopeAt(F.p, F.yaw); F.pit = 0; plant(F, false); }
+    }
+    if (move && !going) {
+      // setting off: a foot already in the air carries on; else the one further back goes first
+      const back = (F) => (F.p.x - P.x) * -sy + (F.p.z - P.z) * -cy, i = !FT[0].on ? 0 : !FT[1].on ? 1 : back(FT[0]) < back(FT[1]) ? 0 : 1, F = FT[i];
+      if (F.on) lift(F, duty);
+      F.d0 = duty; phase = (duty + F.s * (1 - duty) - F.off + 1) % 1;
+    }
+    going = move;
+    if (move) phase = (phase + dt / T) % 1;
+    for (const F of FT) {
+      const lp = (phase + F.off) % 1;
+      if (move) {
+        // its time is up, or the body has left it behind: the toe lets go
+        if (F.on && ((lp > duty && lp < 0.97) || (F.over && lp > 0.2 && lp < 0.97))) lift(F, Math.min(duty, lp));
+        else if (!F.on && lp < 0.5 && lp < F.d0) { F.yaw = footfall(F, -lp * T, duty * T, _g); F.p.copy(_g); plant(F, true); } // where it was already reaching for, whatever part of a frame has gone by
+        if (!F.on) { F.s = clamp01((lp - F.d0) / (1 - F.d0)); F.rate = 1 / ((1 - F.d0) * T); }
+      } else if (!F.on) { F.s = Math.min(1, F.s + dt * Math.max(F.rate, 1.9)); if (F.s >= 1) plant(F, true); }
+      if (!F.on) {
+        const yT = footfall(F, move ? (1 - F.s) * (1 - F.d0) * T : 0, duty * T, _g), s = F.s, e = s * s * (3 - 2 * s);
+        // on the run the foot is thrown through; late, it comes down on a place that no longer moves
+        F.p.lerpVectors(F.q, _g, e);
+        F.yaw = F.yq + wrapA(yT - F.yq) * e; F.sl = mix(F.slq, slopeAt(_g, yT), e);
+        const far = clamp01(F.q.distanceTo(_g) / (0.5 * k)), top = mix(0.05, 0.125, kr) * mix(0.5, 1, far) * Math.max(0.4, 1 + 0.6 * Math.min(0, hill)) + Math.max(0, (_g.y - F.q.y) / k) * 0.12;
+        const t = (s - 0.4) / 0.6; F.lift = top * (s < 0.4 ? Math.sin(s * 3.927) : 1 - Math.pow(t, 3.2)); // up at once, down late: it does not drag, and it comes down on the spot
+        const pk = Math.max(F.pq, mix(0.72, 1.12, kr) * kw * far * Math.max(0.1, 1 + 0.8 * Math.min(0, hill))), toe = -(mix(0.17, 0.06, kr) + 0.3 * Math.max(0, -hill)) * kw * far; // toe up into the heel strike
+        F.pit = s < 0.22 ? mix(F.pq, pk, sstep(0, 0.22, s)) : mix(pk, toe, sstep(0.18, mix(0.78, 0.86, kr), s));
+      } else {
+        if (!ground) F.p.y = P.y;
+        const u = move ? lp / duty : 0, toe = F.pit < 0 ? F.pit * Math.exp(-dt * 26) : 0;
+        F.pit = Math.max(toe, move ? mix(0.62, 0.9, kr) * kw * (1 + 0.5 * Math.min(0, hill)) * sstep(0.52, 1.04, u) : F.pit * Math.exp(-dt * 7));
+        if (F.pit <= 0) F.pit = toe;
+      }
+    }
+    if (!move && FT[0].on && FT[1].on) { // standing: a foot left behind, or turned away from the body, is brought back; one at a time
+      let worst = null, wd = 0.1;
+      for (const F of FT) { const y = footfall(F, 0, 0, _g), d = Math.hypot(_g.x - F.p.x, _g.z - F.p.z) / k + Math.max(0, Math.abs(wrapA(y - F.yaw)) - 0.25) * 0.35; if (d > wd) { wd = d; worst = F; } }
+      if (worst) { lift(worst, 0.6); worst.rate = 2; }
+    }
+  }
+
+  const cape = seg.cape ? makeCape(seg.cape, root, seg) : null; // cloth, if the subject wears it
+  let phase = 0, sp = 0, leanP = 0, leanR = 0, brk = 0, lastYaw = 0;
+  const w = { idle: 1, walk: 0, run: 0 };
+  let jumpK = 0, lead = legL, trail = legR; // a jump on the run: the standing leg pushes long behind, the other knee drives up
   let A = 0, C = 0, Cr = 0, vyS = 0, LANDK = 0;
   let samp = null;
 
   return {
-    root, visor, gait,
-    get phase() { return phase; }, // 0..1 over two steps: feet land near 0 and 0.5
+    root, visor, gait, cape,
+    get phase() { return phase; }, // 0..1 over two steps: feet land at 0 and 0.5
+    get hill() { return hill; }, // tan of the slope it is walking, + up
+    falls, // .n goes up on every footfall, on the frame it lands; .at where, .v the speed, .brake how hard it slows
     // speed in m/s (already divided by the hero's scale); t = time; o = the contract's options (all optional)
     animate(speed, dt, t, o = {}) {
       dt = Math.min(dt, 0.05);
       // airborne, the stride is held (main passes 0 in the air): a landing on the run rolls on instead of planting
       if ((o.air ?? 0) > 0.5 && (o.climb ?? 0) === 0) speed = Math.max(speed, sp);
-      // ── the capture ──
-      sp += (speed - sp) * Math.min(1, dt * 8);
-      if (sp < 0.15) { target.idle = 1; target.walk = 0; target.run = 0; }
-      else if (sp < gait.walk.speed * 1.25) { target.idle = Math.max(0, 1 - sp / 0.7); target.walk = Math.min(1, sp / 0.7); target.run = 0; }
-      else { const k = THREE.MathUtils.smoothstep(sp, gait.walk.speed * 1.25, gait.run.speed * 0.9); target.idle = 0; target.walk = 1 - k; target.run = k; }
-      for (const k in w) w[k] += (target[k] - w[k]) * Math.min(1, dt * 6);
-      const loco = w.walk + w.run;
-      // a heavy body does not spin its legs: past the capture's own pace the stride lengthens instead (a little slide)
-      const cyc = loco > 1e-3 ? (w.walk * Math.min(sp / gait.walk.speed, 1.2) / gait.walk.dur + w.run * Math.min(sp / gait.run.speed, 1.55) / gait.run.dur) / loco : 0;
-      phase = (phase + cyc * dt) % 1;
+      // ── the feet, then the capture at their pace ──
+      sp += (speed - sp) * Math.min(1, dt * 14);
+      ground = o.ground ?? null;
+      const own = (o.air ?? 0) > 0.5 || (o.climb ?? 0) > 0.5;
+      kw += (sstep(0.08, 0.9, sp) - kw) * Math.min(1, dt * 10); kr += (sstep(1.7, 3.3, sp) - kr) * Math.min(1, dt * 8);
+      gaitStep(dt, sp, own);
+      w.idle = 1 - kw; w.walk = kw * (1 - kr); w.run = kw * kr;
       act.walk.time = ((phase + gait.walk.off) % 1) * gait.walk.dur;
       act.run.time = ((phase + gait.run.off) % 1) * gait.run.dur;
       act.idle.time = (t * 0.9) % idleDur;
@@ -429,6 +555,7 @@ export function makeHumanoid(mat, visorMat) {
       const air = o.air ?? 0, vy = o.vy ?? 0, prep = o.prep ?? 0, land = o.land ?? 0, climb = o.climb ?? 0;
       const dyno = o.dyno ?? 0, thr = o.throw ?? 0;
       if (land > 0) LANDK = o.landK ?? LANDK;
+      if (air <= 0.5) { jumpK = sstep(1.8, 4, sp); const b = FT[0].on !== FT[1].on ? FT[1].on : FT[1].a.z > FT[0].a.z; lead = b ? legL : legR; trail = b ? legR : legL; }
       A += (air - A) * Math.min(1, dt * (air > A ? 22 : 12));
       C += (climb - C) * Math.min(1, dt * 9);
       Cr += ((land > 0 ? 0 : o.crouch ?? 0) - Cr) * Math.min(1, dt * 12); // main's impact crouch would stack on the landing
@@ -449,25 +576,32 @@ export function makeHumanoid(mat, visorMat) {
       const fl = Math.min(1, A + wl * (0.5 + 0.5 * roll) + C + P + Cr * 0.8); // poses that own the spine: the capture's sway goes
       const free = 1 - fl;
 
-      // the body's own lean: into acceleration, turns, the run
-      const yaw = root.rotation.y;
-      if (lastYaw !== null) turn += ((Math.atan2(Math.sin(yaw - lastYaw), Math.cos(yaw - lastYaw)) / Math.max(dt, 1e-3)) - turn) * Math.min(1, dt * 5);
-      lastYaw = yaw;
-      lean += ((speed - sp) * 0.04 - lean) * Math.min(1, dt * 4);
-      const bodyPitch = (THREE.MathUtils.clamp(-lean, -0.12, 0.12) - w.run * 0.13) * free;
-      body.rotation.set(bodyPitch, 0, THREE.MathUtils.clamp(-turn * sp * 0.012, -0.18, 0.18) * free);
+      // the whole body leans about its feet: into the push, back against the brake, into the turn
+      leanP += (clampR(af * (af < 0 ? 0.03 : 0.034), 0.19) - leanP) * Math.min(1, dt * 7);
+      leanR += (clampR(ar * 0.045, 0.3) - leanR) * Math.min(1, dt * 6);
+      brk += (clamp01(-af / 4.2) * sstep(0.3, 1.6, sp) - brk) * Math.min(1, dt * 7); // the brake throws the trunk back
+      const bodyPitch = -(leanP + kw * clampR(hill, 0.7) * (hill > 0 ? 0.34 : 0.26)) * free; // into the hill; back, going down
+      body.rotation.set(bodyPitch, 0, -leanR * free);
+      _bq.setFromAxisAngle(_a.set(0, 1, 0), root.rotation.y).multiply(body.quaternion).invert(); // world → body
 
       // ── spine (local euler offsets per segment: x pitch (+ = back), y yaw (+ = left), z roll) ──
       for (const i of SPINE) eul[i].set(0, 0, 0);
       pelOff.set(0, 0, 0);
-      const cyc2 = Math.cos(phase * Math.PI * 2);
-      // locomotion: hips and shoulders counter-turn, the pelvis drops into each footfall, the head stays level
-      const contact = Math.pow(0.5 + 0.5 * Math.cos((phase - 0.04) * Math.PI * 4), 3);
-      eul[iPel].y += -0.07 * cyc2 * w.run * free;
-      eul[iChest].y += 0.12 * cyc2 * w.run * free;
-      pelOff.y -= (0.035 * w.run + 0.012 * w.walk) * contact * free;
-      eul[iHead].x += -bodyPitch * 0.8;
-      eul[iChest].x += Math.sin(t * 1.3) * 0.015 * w.idle; // breath
+      // locomotion. The pelvis is lowest where the weight is taken (walking, both feet down; running, mid-stance) and the leg drives it back up;
+      // it rides over the standing leg, drops the other side, and turns with the stride; the shoulders answer it; the trunk leans with the speed
+      const cyc2 = Math.cos(phase * Math.PI * 2), over = Math.sin((phase - 0.05) * Math.PI * 2), mv = kw * free;
+      const low = Math.cos((phase - mix(0.06, 0.165, kr)) * Math.PI * 4 - 0.35 * Math.sin((phase - mix(0.06, 0.165, kr)) * Math.PI * 4) * kr);
+      pelOff.y -= (mix(0.021, 0.062, kr) + mix(0.019, 0.036, kr) * low) * mv + 0.012 * free * (1 - 0.8 * w.walk);
+      pelOff.x += sL * mix(0.026, 0.012, kr) * over * mv;
+      pelOff.z -= mix(0.012, 0.008, kr) * Math.sin((phase - 0.06) * Math.PI * 4) * mv;
+      eul[iPel].z += sL * mix(0.05, 0.06, kr) * over * mv; eul[iChest].z -= sL * mix(0.045, 0.05, kr) * over * mv;
+      eul[iPel].y -= mix(0.03, 0.09, kr) * cyc2 * mv; eul[iChest].y += mix(0.09, 0.2, kr) * cyc2 * mv;
+      const trunk = (mix(0.15, 0.13, kr) - 0.05 * kr * low) * mv, bk = brk * free;
+      eul[iPel].x += -trunk * 0.4 + bk * 0.06; eul[iBelly].x += -trunk * 0.3 + bk * 0.1; eul[iChest].x += -trunk * 0.3 + bk * 0.1;
+      // standing: breath, and the weight going from one leg to the other
+      { const q = free * w.idle, b = Math.sin(t * 1.3), s = Math.sin(t * 0.41) * 0.7 + Math.sin(t * 0.23 + 1) * 0.5;
+        eul[iChest].x += b * 0.013 * q; eul[iShL].z -= sL * b * 0.012 * q; eul[iShR].z -= sR * b * 0.012 * q; eul[iHead].x -= b * 0.008 * q;
+        pelOff.x += 0.016 * s * q; eul[iPel].z += 0.016 * s * q; eul[iChest].z -= 0.02 * s * q; eul[iPel].y += 0.012 * s * q; }
       // anticipation: sink, hips back, chest over the knees, arms swung back (they will throw the body up)
       if (P > 0) {
         pelOff.y -= 0.22 * P; pelOff.z += 0.07 * P;
@@ -517,35 +651,64 @@ export function makeHumanoid(mat, visorMat) {
         eul[iHead].y -= (py + cy) * 0.8 * tW; // the eyes stay on the target
         eul[iShR].z += sR * 0.25 * sstep(0.2, 0.42, thr) * (1 - sstep(0.47, 0.6, thr)) * tW;
       }
-      // pelvis: the capture's bob and sway (heavier than the capture: a body with real mass), gone when a pose owns it
+      // standing, the capture's own sway
       hips.getWorldPosition(_v).sub(hipRest).multiplyScalar(scale);
-      pelOff.x += _v.x * free; pelOff.y += _v.y * 1.5 * free;
+      pelOff.x += _v.x * free * w.idle; pelOff.y += _v.y * free * w.idle + rise;
       for (const i of SPINE) {
         const p = pIdx[i];
         _e.set(eul[i].x, eul[i].y, eul[i].z);
         fLoc[i].slerpQuaternions(mLoc[i], ID, i === iShL || i === iShR || i === iHead || i === iNeck ? fl * 0.6 : fl).premultiply(_q.setFromEuler(_e));
         if (p < 0) { fAbs[i].copy(fLoc[i]); jp[i].copy(restPos[i]).add(pelOff); }
-        else { fAbs[i].multiplyQuaternions(fAbs[p], fLoc[i]); jp[i].copy(restPos[i]).applyQuaternion(fAbs[p]).add(jp[p]); }
+        else {
+          fAbs[i].multiplyQuaternions(fAbs[p], fLoc[i]); jp[i].copy(restPos[i]).applyQuaternion(fAbs[p]).add(jp[p]);
+          if (i === iHead && mv > 0.01) { // the head stays level and looks where it goes, whatever works under it
+            _q.copy(body.quaternion).invert().multiply(_qh.setFromAxisAngle(_a.set(1, 0, 0), -0.05 * mv));
+            fAbs[i].slerp(_q, 0.8 * mv); fLoc[i].copy(fAbs[p]).invert().multiply(fAbs[i]);
+          }
+        }
       }
+      // the legs carry it: a planted foot the leg cannot reach first lifts its heel, then brings the pelvis down
+      const legs = clamp01(1 - A - C - wh);
+      let need = 0;
+      for (const F of FT) {
+        const L = F.L;
+        _P.copy(restPos[L.iu]).applyQuaternion(fAbs[iPel]).add(jp[iPel]);
+        place(F, F.pit);
+        const due = F.on ? 1 : sstep(0.45, 0.95, F.s); // a foot about to land already asks for its height: the body falls into the step
+        if (due <= 0) continue;
+        const max = LEG * mix(0.991, 0.985, kr);
+        if (F.on && going && F.a.z - _P.z > 0.06 && F.a.distanceTo(_P) > max) {
+          let lo = Math.max(F.pit, 0), hi = 0.88; // past that the ankle comes down again
+          for (let i = 0; i < 7; i++) { const m = (lo + hi) / 2; place(F, m); if (F.a.distanceTo(_P) > max) lo = m; else hi = m; }
+          F.pit = hi; place(F, hi);
+        }
+        const hx = Math.hypot(F.a.x - _P.x, F.a.z - _P.z), v = _P.y - F.a.y - Math.sqrt(Math.max(max * max - hx * hx, 0.09));
+        F.over = v > 0.075 && (F.a.z - _P.z) > 0.1;
+        if (v * due > need) need = v * due;
+      }
+      need = Math.min(need, 0.16 + 0.22 * Math.abs(hill)) * legs;
+      if (need > drop) { drop += (need - drop) * Math.min(1, dt * 28); rel = 0; } else { rel = Math.min(rel + dt * 70, 13); drop = need + (drop - need) * Math.exp(-dt * rel); } // it rises again from rest, pushed
+      if (drop > 1e-4) { pelOff.y -= drop; for (const i of SPINE) jp[i].y -= drop; }
 
       // a heavy runner carries the arms lower and longer than the capture's tight pump
-      if (w.run > 0.01) { const k = 0.3 * w.run; mLoc[armL.il].slerp(ID, k); mLoc[armR.il].slerp(ID, k); }
+      // and a walker lets them hang: the elbow stays soft, the swing comes from the shoulder
+      { const k = 0.5 * w.walk + 0.34 * w.run; if (k > 0.01) { mLoc[armL.il].slerp(ID, k); mLoc[armR.il].slerp(ID, k); } }
+      { const a = mix(0.27, 0.3, kr) * Math.cos((phase - 0.03) * Math.PI * 2) * mv, r = 0.05 * w.walk * mv; _a.set(1, 0, 0); mLoc[armR.iu].premultiply(_q.setFromAxisAngle(_a, a + r)); mLoc[armL.iu].premultiply(_q.setFromAxisAngle(_a, r - a)); }
       // ── limbs (targets for the right side; reach/orient mirror x) ──
       // anticipation: arms back and low, feet planted
       if (P > 0) {
         for (const L of ARMS) { reach(L, P, iChest, 0.27, -0.34, 0.3, 0.4, 0.2, 1); relaxEnd(L, P); }
-        for (const L of LEGS) { reach(L, P, -1, 0.12, 0.125, 0.04, 0.3, 0, -1); orient(L, P, 0.12, 0, -1, 0, -1, 0); }
       }
       if (A > 0) {
         // rising: arms driven up and forward, legs long behind the push, toes pointed
         for (const L of ARMS) { reach(L, up, iChest, 0.25, 0.34, -0.4, 0.5, -0.7, 0.5, 0.2); orient(L, up, 0.15, 0.7, -0.7, -0.8, -0.3, -0.1); }
-        reach(legL, up, -1, 0.1, 0.28, -0.12, 0, 0.3, -1); orient(legL, up, 0, -0.75, -0.45, 0, -0.45, 0.75);
-        reach(legR, up, -1, 0.1, 0.13, 0.14, 0, 0, -1); orient(legR, up, 0, -0.9, 0.25, 0, 0.25, 0.9);
+        reach(lead, up, -1, 0.1, mix(0.28, 0.5, jumpK), mix(-0.12, -0.2, jumpK), 0, 0.3, -1); orient(lead, up, 0, mix(-0.75, -0.35, jumpK), mix(-0.45, -0.9, jumpK), 0, mix(-0.45, -0.9, jumpK), mix(0.75, 0.35, jumpK));
+        reach(trail, up, -1, 0.1, mix(0.13, 0.17, jumpK), mix(0.14, 0.34, jumpK), 0, 0, -1); orient(trail, up, 0, -0.9, 0.25, 0, 0.25, 0.9);
         // the apex: arms open wide, palms down, one knee drawn up — it hangs there
         reach(armL, apex, iChest, 0.5, -0.08, -0.32, 0.2, -0.7, 1, 0.9); orient(armL, apex, 1, -0.1, -0.6, 0, -1, 0);
         reach(armR, apex, iChest, 0.55, -0.18, -0.2, 0.2, -0.7, 1, 0.9); orient(armR, apex, 1, -0.2, -0.4, 0, -1, 0);
-        reach(legL, apex, -1, 0.11, 0.46, -0.08, 0, 0.6, -1); orient(legL, apex, 0, -0.6, -0.8, 0, -0.8, 0.6);
-        reach(legR, apex, -1, 0.1, 0.2, 0.12, 0, 0, -1); orient(legR, apex, 0, -0.85, 0.1, 0, 0.1, 0.85);
+        reach(lead, apex, -1, 0.11, 0.46, -0.08, 0, 0.6, -1); orient(lead, apex, 0, -0.6, -0.8, 0, -0.8, 0.6);
+        reach(trail, apex, -1, 0.1, 0.2, 0.12, 0, 0, -1); orient(trail, apex, 0, -0.85, 0.1, 0, 0.1, 0.85);
         // falling: legs reach for the ground, slightly split, arms out and up for balance
         reach(armL, fall, iChest, 0.46, 0.16, -0.32, 0.2, -0.7, 1, 0.8); orient(armL, fall, 1, 0.15, -0.6, 0, -1, 0);
         reach(armR, fall, iChest, 0.5, 0.26, -0.2, 0.2, -0.7, 1, 0.8); orient(armR, fall, 1, 0.25, -0.45, 0, -1, 0);
@@ -557,8 +720,6 @@ export function makeHumanoid(mat, visorMat) {
       if (wsl > 0) {
         const k = Math.max(comp * (1 - hard), Cr * 0.8);
         for (const L of ARMS) { reach(L, wsl, iChest, mix(0.52, 0.34, k), mix(0.3, -0.2, k), mix(-0.04, -0.26, k), 0, -0.4, 1, 0.6); relaxEnd(L, wsl); }
-        reach(legL, wsl * roll, -1, 0.13, 0.125, -0.08, 0.1, 0, -1); orient(legL, wsl * roll, 0.12, 0, -1, 0, -1, 0);
-        reach(legR, wsl * roll, -1, 0.13, 0.125, 0.06, 0.1, 0, -1); orient(legR, wsl * roll, 0.12, 0, -1, 0, -1, 0);
       }
       // hard landing: right knee down, left foot forward, right hand to the floor, left arm open behind
       if (wh > 0) {
@@ -613,6 +774,17 @@ export function makeHumanoid(mat, visorMat) {
         reach(armL, tW, iChest, key(thr, TH.ka, TH.lx), key(thr, TH.ka, TH.ly), key(thr, TH.ka, TH.lz), 0.6, -0.5, 1, 0.5);
         relaxEnd(armL, tW);
       }
+      // the feet have whatever the poses leave them
+      for (const F of FT) {
+        const L = F.L, g = Math.max(0, 1 - L.w);
+        if (g < 1e-3) continue;
+        if (!F.on) { // in flight a long reach is eased, so the knee never snaps straight
+          _P.copy(restPos[L.iu]).applyQuaternion(fAbs[iPel]).add(jp[iPel]); _T.copy(F.a).sub(_P);
+          const d = _T.length(), a = LEG * 0.93; if (d > a) F.a.copy(_P).addScaledVector(_T, mix((a + LEG * 0.06 * (1 - Math.exp(-(d - a) / (LEG * 0.06)))) / d, 1, Math.max(1 - sstep(0, 0.3, F.s), sstep(0.6, 1, F.s))));
+        }
+        reach(L, g, -1, F.a.x * L.s, F.a.y, F.a.z, F.t.x * L.s * 0.6 + 0.1 + 0.25 * cs, 0, -1);
+        orient(L, g, F.t.x * L.s, F.t.y, F.t.z, F.n.x * L.s, F.n.y, F.n.z);
+      }
       for (const L of LIMBS) solveLimb(L);
 
       // ── output: springs on the upper body (stiffer on a wall, where the hands hold) ──
@@ -626,6 +798,7 @@ export function makeHumanoid(mat, visorMat) {
       }
       springInit = true;
       seg.pelvis.position.copy(restPos[iPel]).add(pelOff);
+      cape?.step(dt, ground ? under : null);
     },
     // 0 solid → 1 gone (one uniform: both skins and the visor)
     dissolve(k) { DISSOLVE.value = k; },

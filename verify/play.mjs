@@ -40,8 +40,14 @@ const parts = {
   async start(t) {
     const { p, S } = t;
     t.ok((await S(() => document.querySelector('#boot h1').innerText)).toLowerCase().includes('null entry'), 'the title has turned into English');
-    await p.click('[data-skin="black"]'); await enter(t);
-    t.ok(await S(() => __S.skin) === 'black', 'obsidian subject chosen');
+    const other = process.env.SUBJECT ?? await S(() => document.querySelector('[data-choose="subject"] button[aria-pressed="false"]')?.dataset.id); // SUBJECT=avatar1 plays the whole run as that one
+    if (other) {
+      await p.click(`[data-choose="subject"] [data-id="${other}"]`); // choosing reloads with the choice in the hash
+      await p.waitForFunction((o) => window.__pick?.subject === o && !document.querySelector('#enter').disabled, other, { timeout: 40000 });
+      await p.waitForTimeout(3200);
+    }
+    await enter(t);
+    t.ok(!other || await S(() => __pick.subject) === other, `another subject chosen on the boot card (${other})`);
     await S(() => { __S.yaw = __S.yawT = Math.atan2(-(__S.sh.pos.x - __S.pos.x), -(__S.sh.pos.z - __S.pos.z)); });
     await p.keyboard.down('KeyW'); await t.until('board prompt near the ship', () => document.querySelector('#prompt').textContent.includes('Board'), null, 25000); await p.keyboard.up('KeyW');
     await p.waitForTimeout(900); await p.keyboard.press('KeyQ');
@@ -179,6 +185,51 @@ const parts = {
     await p.click('#again'); await t.until('returned: the world and the old ending restored', () => __S.mode === 'walk' && !__S.cl && __S.crumbleT < 0 && document.querySelector('#end .label').textContent === 'File closed'); await p.waitForTimeout(900); await t.shot('collapse-back');
     await S(([x, y, z]) => { __S.pos.set(x, y + 0.2, z); __S.vel.set(0, 0, 0); __S.grounded = false; __S.vy = 0; }, at(24)); await t.until('the structure holds you again', () => __S.grounded && Math.abs(__S.pos.y - 708) < 0.6);
     await t.fly(...far); await p.waitForTimeout(900); await p.keyboard.press('KeyF'); await t.until('and can be unmade again', () => __S.mode === 'collapse' && __S.cl.t > 1.15);
+  },
+  // v6-worlds: the summit. Land on it, walk into each glass, walk its dunes, walk back out through the glass; and when the structure is unmade, so is the way
+  async worlds(t) {
+    const { p, S } = t; await enter(t); const DECK = 1120;
+    const heights = async (what, ms, keys) => { // walk with the keyboard and compare the feet with the ground on every frame
+      await S(() => { const a = window.__walk = { x: __S.pos.x, z: __S.pos.z, max: 0, lo: 1e9, hi: -1e9, n: 0, on: true }; const f = () => { if (!a.on) return; const e = Math.abs(__S.pos.y - __dbg.worlds.height(__S.pos.x, __S.pos.z)); a.max = Math.max(a.max, e); a.lo = Math.min(a.lo, __S.pos.y); a.hi = Math.max(a.hi, __S.pos.y); a.n++; requestAnimationFrame(f); }; f(); });
+      for (const k of keys) await p.keyboard.down(k); await t.until(`${what}: twenty metres on foot`, () => Math.hypot(__S.pos.x - __walk.x, __S.pos.z - __walk.z) > 20, null, ms); for (const k of keys) await p.keyboard.up(k);
+      const r = await S(() => { __walk.on = false; return __walk; }); t.ok(r.max < 0.05 && r.hi - r.lo > 0.5, `and the feet stay on the dune (off by ${(r.max * 100).toFixed(1)} cm at most, ${(r.hi - r.lo).toFixed(1)} m up and down, ${r.n} frames)`);
+    };
+    const face = (x, z) => S(([x, z]) => { __S.yaw = __S.yawT = Math.atan2(-(x - __S.pos.x), -(z - __S.pos.z)); __S.pitch = __S.pitchT = 0; }, [x, z]);
+    const lights = () => S(() => { let n = 0; __dbg.ext.scene.traverseVisible((o) => { if (o.isLight) n++; }); return n; });
+    const l0 = await lights();
+    await t.fly([0, DECK + 12, 11], [0, DECK + 12, -100]); await p.keyboard.down('KeyC'); await p.waitForTimeout(900); await p.keyboard.up('KeyC');
+    await t.until('the ship sets down on the landing', () => __S.sh.land > 0.92 && Math.abs(__S.sh.pos.y - 1120) < 8, null, 20000); await p.waitForTimeout(400); await p.keyboard.press('KeyE');
+    await t.until('and you stand on it', (y) => __S.mode === 'walk' && __S.grounded && Math.abs(__S.pos.y - y) < 0.1, DECK, 12000); await p.waitForTimeout(900); await t.shot('worlds-summit');
+    const drawn = () => S(() => { const out = []; let n = 0; __dbg.ext.scene.traverse((o) => { if (!o.geometry) return; n++; if (o.geometry._listeners?.dispose?.length) out.push(`${o.geometry.id} ${o.name || o.parent?.name || o.type}`); }); return { n, out }; }), d0 = await drawn();
+    const progs = await S(() => __dbg.composer.renderer.info.programs.length), mem = await S(() => [__dbg.composer.renderer.info.memory.geometries, __dbg.composer.renderer.info.memory.textures].join());
+    for (const n of [1, 2]) {
+      const bx = n === 1 ? -13 : 13; await t.stand([bx * 0.55, DECK, 3.2], 0); await face(bx, 0);
+      await t.until(`glass ${n}: the prompt`, () => document.querySelector('#prompt').textContent.includes('Into the glass'));
+      await p.keyboard.down('KeyW'); await t.until('it takes you', () => __S.mode === 'transit', null, 12000); const t0 = Date.now();
+      await p.waitForTimeout(1500); await t.shot(`worlds-glass${n}`);
+      await t.until(`planet ${n}`, (n) => __S.mode === 'world' && __S.world === n, n, 5000); t.out.push(`       (${((Date.now() - t0) / 1000).toFixed(1)} s in the glass)`); await p.keyboard.up('KeyW');
+      t.ok(await S(() => { let n = 0; const seen = (o, on) => { on = on && o.visible; if (on && (o.isMesh || o.isPoints) && !o.isLight) n++; o.children.forEach((c) => seen(c, on)); }; for (const o of [__dbg.ext.structure, __dbg.ship.root, __dbg.ext.sky, __dbg.ext.slabs.group]) seen(o, true); return n === 0 && __dbg.worlds.group.visible; }), 'the void is put away'); await p.waitForTimeout(1200); await t.shot(`worlds-arrive${n}`);
+      await t.until('the picture is held, then it is yours', () => __S.arrT > 3.8);
+      await heights(`planet ${n}`, 30000, ['KeyW']); await t.shot(`worlds-walk${n}`);
+      await p.keyboard.press('KeyQ'); await t.until('Q: nothing comes', () => document.querySelector('#tx').textContent.length > 8 && __S.callT < 0, null, 3000);
+      await p.keyboard.press('KeyF'); await p.keyboard.down('KeyX'); await p.waitForTimeout(400); await p.keyboard.up('KeyX'); t.ok(await S(() => __S.mode === 'world' && !__S.cl && __dbg.shots.live === 0), 'F and X do nothing here');
+      await p.keyboard.press('Escape'); await p.waitForTimeout(250); const at = await S(() => [__S.paused, __S.t]); await p.waitForTimeout(400); t.ok(at[0] && await S((x) => __S.t === x, at[1]), 'Esc pauses'); await p.keyboard.press('Escape'); await t.until('and resumes', () => !__S.paused, null, 3000);
+      await p.keyboard.press('Space'); await t.until('Space jumps', () => !__S.grounded, null, 3000); await t.until('and the dune is there to land on', () => __S.grounded, null, 5000);
+      const b = await S(() => __dbg.worlds.back.toArray()); await face(b[0], b[2]);
+      await p.keyboard.down('KeyW'); await p.keyboard.down('ShiftLeft'); await t.until('back into the glass', () => __S.mode === 'transit', null, 40000); await p.keyboard.up('ShiftLeft'); await p.keyboard.up('KeyW');
+      await t.until('on the summit again', (y) => __S.mode === 'walk' && !__S.world && Math.abs(__S.pos.y - y) < 0.1, DECK, 6000); await p.waitForTimeout(1300); await t.shot(`worlds-back${n}`);
+      t.ok(await S(() => __S.mode === 'walk' && __dbg.ext.structure.visible && __dbg.final.uniforms.uWorld.value === 0 && __dbg.final.uniforms.uVeil.value.w === 0 && !document.body.classList.contains('is-cine')), 'the void as it was, and it does not take you again on the spot'); t.ok(await S(() => !__dbg.apex.inGlass(__cam.position)), 'and the camera is outside the glass');
+    }
+    t.ok(await lights() === l0, 'no light was added or lost');
+    const p1 = await S(() => __dbg.composer.renderer.info.programs.length), m1 = await S(() => [__dbg.composer.renderer.info.memory.geometries, __dbg.composer.renderer.info.memory.textures].join()); const d1 = await drawn(), first = d1.out.filter((x) => !d0.out.includes(x));
+    t.ok(p1 === progs && m1 === mem && d1.n === d0.n && !first.length, `nothing was compiled, created or drawn for the first time on the way (programs ${progs} → ${p1}, geometries,textures on the GPU ${mem} → ${m1}, things in the scene ${d0.n} → ${d1.n}, first drawn: ${first.join(', ') || 'none'})`);
+    await t.fly([-420, 700, -1250], [-40, 688, -380]); await p.waitForTimeout(900); await p.keyboard.press('KeyF'); await t.until('unmade', () => __S.mode === 'collapse' && __S.cl.t > 1.15);
+    t.ok(await S(() => __dbg.apex.near({ x: -13, y: 1120, z: 1 }, 6) === 0 && __dbg.apex.ground({ x: 0, y: 1120, z: 5 }) === null), 'from the strike there is no landing and no way in');
+    await S(() => { __S.cl.t = 1.15 + 13; }); await p.waitForTimeout(400); t.ok(await S(() => !__dbg.apex.group.visible && __dbg.ext.structure.children.some((c) => c.type === 'Group' && c !== __dbg.apex.group && c.visible)), 'the instrument is gone before the last of the structure is');
+    await S(() => { __S.cl.t = 1.15 + 19.6; }); await t.until('the void', () => __S.mode === 'ship');
+    await S(() => { __S.sh.pos.set(-13, 1123, 0); __S.sh.vel.set(0, 0, 0); }); await p.waitForTimeout(600); t.ok(await S(() => __S.mode === 'ship' && !__S.world && !__dbg.apex.group.visible && Math.hypot(__S.sh.pos.x + 13, __S.sh.pos.z) < 4), 'where the glass was there is nothing to touch or enter');
+    await S(() => { __S.cl.t = 1.15 + 51; }); await t.until('the card', () => document.querySelector('#end').className.includes('s3')); await p.waitForTimeout(2200); await p.click('#again'); await t.until('returned', () => __S.mode === 'walk' && !__S.cl);
+    await p.waitForTimeout(300); t.ok(await S(() => __dbg.apex.group.visible && __dbg.apex.ground({ x: 0, y: 1120, z: 5 }) === 1120), 'and the instrument stands on the structure again');
   },
 };
 const names = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(parts), queue = [...names], t0 = Date.now();

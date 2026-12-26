@@ -20,14 +20,15 @@ Claude writes the code and the Blender scripts that build the models. Then they 
 | **v3** · 26-27 Nov | ![v3](docs/v3.jpg) | Weight. A bigger ship that banks and changes shape, climbing the walls. Then v3.1, only to make it fast. |
 | **v4** · 30 Nov | ![v4](docs/v4.jpg) | Marble and rough diamond. The body dissolves into the ship. A second ending: unmake the structure with a black hole. |
 | **v5** · 23 Dec | ![v5](docs/v5.jpg) | A used white machine that can break, guns, a dangerous portal, a way back out, and an interface in a script nobody reads. |
+| **v6** · 26 Dec | ![v6](docs/v6.jpg) | You choose who you are and what you fly: three new bodies and three new ships, each built by script from one reference picture. A walk with weight (feet that stay where they land, a cape that is cloth). A bronze skin on the structure. Two glass spheres at the top, each a way to another planet. |
 
-The commits here start at v4; v1 to v3 were made before the project was in git. Tags: `v4`, `v5`.
+The commits here start at v4; v1 to v3 were made before the project was in git. Tags: `v4`, `v5`, `v6`.
 
 Inside, there are no images. The ink is a shader pass over the 3D scene, so every pen line is drawn while you play:
 
 ![Inside](docs/ink.jpg)
 
-Where to look: `src/interior.js` (the ink) · `src/collapse.js` (the black hole) · `src/portal.js` · `src/shots.js` · `blender/ship.py` (the ship, built by script) · `type/marks.py` (the cipher) · `verify/play.mjs` (plays the whole game with a real keyboard and checks it).
+Where to look: `src/interior.js` (the ink) · `src/collapse.js` (the black hole) · `src/portal.js` · `src/shots.js` · `blender/ship.py` (the ship, built by script) · `src/roster.js` (who and what can be chosen; `blender/nave*.py`, `avatar1.py`, `alien*.py` build them) · `src/avatar.js` and `src/cape.js` (the walk and the cloth) · `src/worlds.js` and `src/apex.js` (the planets and the instrument at the top) · `type/marks.py` (the cipher) · `verify/play.mjs` (plays the whole game with a real keyboard and checks it).
 
 ![Unmaking the structure](docs/unmake.jpg)
 
@@ -37,9 +38,12 @@ Where to look: `src/interior.js` (the ink) · `src/collapse.js` (the black hole)
 
 - `npm run dev` — local (port 5199 for the verify scripts: `npx vite --port 5199`)
 - `npm run build` — static build in `dist/` (models are inlined; the artifact host serves no .glb)
-- `npm run verify -- <shots>` · `npm run play` (the whole game in seven parts side by side, or `node verify/play.mjs wreck portal`) · `node verify/sandbox.mjs` (artifact host emulation, after a build)
+- `npm run verify -- <shots>` · `npm run play` (the whole game in eight parts side by side, or `node verify/play.mjs wreck portal`) · `node verify/sandbox.mjs` (artifact host emulation, after a build)
 - A frozen moment: `?shot=wreck&at=1.2` steps the game to that second and stops (`verify/shots.mjs` captures them)
 - `npm run model` (structure) · `npm run avatar` · `npm run figures` · `blender/ship.py` (ship) — Blender 5.2 headless
+
+- Two things to compare by link: `?pyr=b` (the structure in black glass instead of bronze) and `?grade=v5` (the found-footage picture of v5 instead of the desert one). `?ship=nave2&subject=alien3` picks without the boot card.
+- `sh verify/thumbs.sh` retakes the boot card's plates from the game.
 
 Story and screen copy: `STORY.md`.
 

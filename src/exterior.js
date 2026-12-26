@@ -97,13 +97,14 @@ export const SHARD_VERT = /* glsl */ `
 ${COLLAPSE_GLSL}
 uniform vec3 uCamPos;
 attribute vec3 aChunk; attribute vec3 aRand;
-varying vec3 vW; varying vec3 vN; varying vec3 vL; varying float vHeat;
+varying vec3 vW; varying vec3 vN; varying vec3 vL; varying vec3 vN0; varying float vHeat; varying vec4 vE;
 void main(){
-  vL = position;
+  vL = position; vN0 = normal;
   vec3 W = (modelMatrix * vec4(position, 1.)).xyz;
   vec3 N = normalize(mat3(modelMatrix) * normal);
   float k = 0.; vHeat = 0.;
   if (uHole.w > 0.) k = pull(W, N, (modelMatrix * vec4(aChunk, 1.)).xyz, aRand, vHeat);
+  vE = vec4(vec3(1e3), smoothstep(9., 19., distance(position, aChunk)) * smoothstep(.25, .6, k) * .32);   // torn: its rim shows metal
   vW = W; vN = N;
   gl_Position = projectionMatrix * viewMatrix * vec4(W, 1.);
 #ifdef CULL
@@ -113,157 +114,298 @@ void main(){
 }`;
 
 const VERT_WORLD = /* glsl */ `
-varying vec3 vW; varying vec3 vN; varying vec3 vL;
+varying vec3 vW; varying vec3 vN; varying vec3 vL; varying vec3 vN0;
 void main(){
-  vL = position;
+  vL = position; vN0 = normal;
   vec4 w = modelMatrix * vec4(position, 1.);
   vW = w.xyz;
   vN = normalize(mat3(modelMatrix) * normal);
   gl_Position = projectionMatrix * viewMatrix * w;
 }`;
 
-// ── The stone: cast basalt, in panels the height of a house. Tie holes, lips that broke off, run-off, dust on the
-// ledges. The terminals and a few plates are dark glass. No ornament: what you read is mass, and age.
-const STRUCT_FRAG = /* glsl */ `
-${NOISE}${SKY}${FOG}${GATE_GLSL}${SHADOW}${LAMP}${MASS}
-uniform float uTime; uniform float uLine; uniform float uCrystal; uniform float uGate; uniform vec4 uFlash; uniform vec3 uFlashC;
-varying vec3 vW; varying vec3 vN; varying vec3 vL;
-#ifdef COLLAPSE
-varying float vHeat; uniform vec4 uHole; uniform vec4 uPull;
-#endif
-// the slope of the stone's height, octaves by distance
-vec3 relief(vec3 p, float fw){
-  vec3 g = vnoiseD(p * .11).xyz * .286;
-  if (fw < 1.6) g += vnoiseD(p * .62).xyz * .26;
-  if (fw < .35) { vec4 r = vnoiseD(p * 1.3 + 9.); g += r.xyz * sign(r.w - .5) * .13 + vnoiseD(p * vec3(5.1, 2.3, 5.1)).xyz * vec3(5.1, 2.3, 5.1) * .035; }
-  if (fw < .06) g += vnoiseD(p * 13.).xyz * .156 + vnoiseD(p * 31.).xyz * .155;
-  return g;
+// ── The structure's skin, in two directions. ?pyr=a: bronze that has been through fire. ?pyr=b: smoked crystal over
+// copper, its edges crusted with dust that glitters. Read once at load: one of them is compiled, never both.
+export const PYR = new URLSearchParams(`${location.search}&${location.hash.slice(1)}`).get('pyr') === 'b' ? 'b' : 'a';
+const SKIN = /* glsl */ `
+#define PYR_${PYR.toUpperCase()}
+// what a polished thing has to reflect out there: the level glow of the dust, one bank of it lit from behind the star,
+// the star's own halo, and otherwise the dark. r: how rough the surface is, 0 a mirror
+vec3 dustEnv(vec3 R, float r){
+  float c = dot(R, uSunDir), w = c * .5 + .5;
+  vec3 col = vec3(.0030, .0034, .0044);
+  col += mix(vec3(.026, .036, .052), vec3(.110, .088, .066), w * w) * exp(-pow((R.y - .06) / mix(.09, .40, r), 2.)) * (.25 + .75 * w * w);
+  float side = dot(R, vec3(.714, 0., -.700)) / mix(.06, .46, r), el = (R.y - .66) / .36;
+  col += vec3(.95, .73, .55) * exp(-side * side - el * el) * smoothstep(-.35, .15, dot(R, vec3(-.700, 0., -.714)));   // the bank: a tall column of it
+  col += vec3(1.50, 1.18, .88) * exp((c - 1.) / mix(.004, .080, r));                                 // the halo
+  col += vec3(.085, .110, .165) * exp((dot(R, vec3(.600, .330, .729)) - 1.) / mix(.020, .130, r));    // far dust, facing the star: cold
+  return col * uHaze;
 }
+// a brushed highlight: tight along the grain, drawn out across it
+float brushed(vec3 H, vec3 N, vec3 T, vec3 B, float a, float b){
+  vec2 h = vec2(dot(H, T) / a, dot(H, B) / b) / max(dot(N, H), .06);
+  return exp(-dot(h, h));
+}
+// what heat leaves on metal: a film of oxide, its thickness (micron of path) read as straw, copper, violet, steel blue
+vec3 heatTint(float d){
+  vec3 f = .5 + .5 * cos(6.2832 * d / vec3(.65, .53, .45));
+  float l = dot(f, vec3(.3, .5, .2));
+  return mix(vec3(l), f, .72) * pow(.34 / (l + .06), .36);
+}
+// joints between castings, s metres apart, w wide: x the groove, y the number of the casting, zw its lips (signed)
+vec4 joint(vec2 uv, vec2 s, float w, float fw, float k, out float d){   // d: how far the nearest one is
+  uv.x += (hash11(floor(uv.y / s.y) + k) - .5) * s.x * 1.3;            // courses do not line up
+  vec2 c = floor(uv / s), q = (fract(uv / s) - .5) * s, e = s * .5 - abs(q); d = min(e.x, e.y);
+  float px = fw * .8, seen = min(1., w * 3.2 / px);                    // thinner than a pixel: fainter, not narrower
+  vec2 lip = (1. - smoothstep(vec2(w), vec2(w * 3.5 + px * 1.6), e)) * sign(q) * seen;
+  return vec4((1. - smoothstep(w, w + px * 1.1, min(e.x, e.y))) * seen, hash13(vec3(c, k)), lip);
+}
+// the terrace a point of the structure belongs to: heights of its foot and of its edge, and how far out the edge is
+vec3 tier(float a){
+  return a < 14. ? vec3(4., 14., 508.) : a < 88. ? vec3(14., 88., 410.) : a < 120. ? vec3(88., 120., 318.) : a < 178. ? vec3(120., 178., 236.)
+    : a < 236. ? vec3(178., 236., 156.) : a < 262. ? vec3(236., 262., 104.) : vec3(262., 392., 92.);
+}
+#ifdef PYR_B
+// grains that glitter: one to a cell, and a cell is always a few pixels wide, so they stay points at any distance and
+// slide instead of flickering. Each has its own facet: which ones burn changes with where you stand
+vec3 grains(vec2 uv, vec2 px, vec3 N, vec3 T, vec3 B, vec3 H, float dens, float loose, float k){
+  float lv = log2(max(max(px.x, px.y) * 4.5, .02) / .02), l0 = floor(lv), fr = lv - l0; vec3 a = vec3(0.);
+  for (int i = 0; i < 2; i++){
+    float l = l0 + float(i), s = .02 * exp2(l); vec2 g = uv / s, id = floor(g);
+    float h1 = hash13(vec3(id, l * 3. + k)), h2 = hash13(vec3(id, l * 3. + k + 1.)), h3 = fract(h1 * 91.7 + h2 * 13.3);
+    float d = length((fract(g) - .3 - .4 * vec2(h2, h3)) * s / px);
+    vec3 gn = normalize(N + (T * (fract(h1 * 57.3) - .5) + B * (h3 - .5)) * loose);
+    float f = pow(max(dot(gn, H), 0.), 40.), big = step(.93, fract(h2 * 37.1));
+    vec3 c = mix(vec3(1., .56, .30), h3 > .72 ? vec3(.55, .76, 1.) : vec3(1., .86, .70), step(.5, h2));
+    a += c * step(1. - dens, h1) * smoothstep(1.25 + big, .25, d) * (.07 * loose + f * (5. + 26. * big)) * (i == 0 ? 1. - fr : fr);
+  }
+  return a;
+}
+#endif`;
+
+// ── One shader for everything cast with it: the structure, its fins, the blocks adrift, the pieces it comes apart in.
+// What you read is mass: castings tens of metres across, dust on what faces up, run-off under the ledges, bright edges.
+const STRUCT_FRAG = /* glsl */ `
+${NOISE}${SKY}${FOG}${GATE_GLSL}${SHADOW}${LAMP}${MASS}${SKIN}
+uniform float uTime; uniform float uLine; uniform float uCrystal; uniform float uGate; uniform vec4 uFlash; uniform vec3 uFlashC;
+varying vec3 vW; varying vec3 vN; varying vec3 vL; varying vec3 vN0;
+#ifdef COLLAPSE
+varying float vHeat; varying vec4 vE; uniform vec4 uHole; uniform vec4 uPull;   // vE: metres to a slab's edges; w: the torn rim of a piece
+#endif
 void main(){
   vec3 p = vL;
 #ifndef FREE
   if (gateCut(p) > 0.) discard;
 #endif
-  vec3 N = normalize(vN);
+  vec3 N = normalize(vN), n0 = normalize(vN0);                          // n0: as it was cast, before anything turned it
 #ifdef COLLAPSE
   if (!gl_FrontFacing) N = -N;
 #endif
   vec3 toC = uCamPos - vW; float dist = length(toC);
   vec3 V = toC / dist;
-  float fw = length(fwidth(p));
-  float fine = 1. - smoothstep(.04, .5, fw);
+  float fw = length(fwidth(p)), glass = uCrystal, slab = 1. - uCrystal;
 
-  // panels, in the face's own coordinates: walls (u, y), ledges & slopes (r, across)
-  vec2 hn = N.xz / max(length(N.xz), 1e-4);
-  float u = dot(p.xz, vec2(-hn.y, hn.x));
-  bool wall = abs(N.y) < .82;
-  vec3 T = vec3(-hn.y, 0., hn.x), B = wall ? normalize(cross(N, T)) : vec3(hn.x, 0., hn.y);
-  vec2 uv = wall ? vec2(u, p.y) : vec2(u, dot(p.xz, hn));
-  vec2 size = wall ? vec2(19., 14.) : vec2(17., 17.);
-  float row = floor(uv.y / size.y);
-  uv.x += (hash11(row + 3.) - .5) * size.x * 1.4;                    // courses do not line up
-  vec2 cell = floor(uv / size);
-  float hc = hash13(vec3(cell, wall ? 1. : 2.));
-  if (hc > .62) { size *= vec2(.5, 1.); cell = floor(uv / size); }    // some were cast in halves
-  if (hc < .16) { size *= vec2(1., .5); cell = floor(uv / size); }
-  float hp = hash13(vec3(cell, 5.));
-  vec2 f = fract(uv / size), q2 = (f - .5) * size;
-  vec2 ed = size * .5 - abs(q2);
-  float wear = vnoise(p * .55) * .9 + vnoise(p * 2.1) * .35;          // broken lips
-  vec2 lip = smoothstep(vec2(.55 + wear * .9), vec2(.08), ed);
-  float bd = min(ed.x, ed.y);
-  float seam = (1. - smoothstep(.06 + wear * .1, .2 + wear * .22 + fw, bd)) * (1. - uCrystal) * (1. - smoothstep(1.2, 5., fw));
-  vec2 th = abs(abs(q2) - size * vec2(.27, .3));                      // tie holes: where the shuttering was held
-  float hole = (1. - smoothstep(.16, .24 + fw, length(th))) * (1. - uCrystal) * (1. - smoothstep(.12, .5, fw)) * step(.2, hp);
-  float inset = step(hp, .12) * (1. - uCrystal);                       // a panel set back into the wall
-  float insetAO = inset * (1. - smoothstep(.0, 3.4, size.y * .5 - q2.y)) * .75;
-  float glass = max(step(.965, hp) * smoothstep(.5, .9, bd), uCrystal);
+  // the face's own coordinates: walls (across, up toward the edge), ledges (across, outward)
+  bool wall = abs(n0.y) < .82; float ln = length(n0.xz);
+#ifdef FREE
+  vec2 hn = ln > .3 ? n0.xz / ln : vec2(1., 0.);
+  float up = 1., foot = 1e3, edge = 1e3, rib = 0.; vec2 ar = vec2(1e3), S = vec2(90., 70.);
+  vec2 uv = vec2(dot(p.xz, vec2(-hn.y, hn.x)), wall ? p.y : dot(p.xz, hn));
+#else
+  vec2 hn = ln > .3 ? n0.xz / ln : (step(0., p.xz) * 2. - 1.) * .70711;
+  float ay = abs(p.y), r = abs(p.x) + abs(p.z), up = p.y < 0. ? -1. : 1.;
+  vec3 tr = tier(ay - (wall ? 0. : .8));
+  float edge = max(wall ? tr.y - ay : (tr.z - r) * .70711, 0.), foot = max(wall ? ay - tr.x : (r - sR(tr.y + .6)) * .70711, 0.);
+  if (!wall && (abs(ay - tr.y) > .9 || r > tr.z + .05)) edge = foot = 1e3;                  // the end of a fin is not a terrace
+  vec2 S = wall ? vec2(136., tr.y - tr.x) : vec2(136., 400.), ar = abs(p.xz) * 1.4142;
+  vec2 uv = vec2(dot(p.xz, vec2(-hn.y, hn.x)), foot);
+  float rib = wall ? smoothstep(.12, .3, (r - sR(ay)) * .70711) * slab : 0.;       // what stands proud of the wall: the fins
+#endif
+  vec3 T0 = vec3(-hn.y, 0., hn.x), T = normalize(T0 - N * dot(N, T0) + 1e-4), B = cross(T, N) * (wall ? up : -1.);
 
-  // relief: one height field, three octaves by distance
-  vec3 g = fw < 5. ? relief(p, fw) : vec3(0.);
-  vec3 Np = normalize(N - g * mix(.62, .03, glass) * (1. - .5 * smoothstep(1., 5., fw)));
-  Np = normalize(Np + (T * sign(q2.x) * lip.x + B * sign(q2.y) * lip.y) * .6 * (1. - uCrystal) * (1. - smoothstep(1., 4., fw)));
+  // castings: the great ones, and some of them poured in staves
+  float fade = 1. - smoothstep(3., 9., fw);
+  float dj, dj2; vec4 j1 = joint(uv, S, .07, fw, 3., dj) * slab * (1. - rib);
+  float hc = j1.y, st = step(.45, hc) * (1. - smoothstep(.04, .13, fw));        // the staves are only for whoever comes close
+  vec4 j2 = st > 0. ? joint(uv, vec2(S.x / 6., S.y * 4.), .035, fw, 11., dj2) * slab * st * (1. - rib) : vec4(0.);
+  float seam = max(j1.x * fade, j2.x * .8);
+  // edges: where two faces meet the metal is worn round and bare
+  float wE = .30 + fw * 2.1;
+  vec2 round_ = 1. - smoothstep(vec2(0.), vec2(wE), ar);
+  float lipE = (1. - smoothstep(0., wE, edge)) * slab, arris = max(max(round_.x, round_.y) * (wall ? 1. : 0.), lipE) * min(1., 1.8 / fw);
+#ifdef COLLAPSE
+  float eS = min(vE.x, min(vE.y, vE.z)); arris = max(arris, max(1. - smoothstep(0., .10 + fw * 1.2, eS), vE.w));
+#endif
 
-  float ero = fbm3(p * .012);
-  float streak = fbm3(vec3(u * .36, p.y * .012, hp * 3.));
-  float runoff = wall ? smoothstep(.52, .78, fbm3(vec3(u * .9 + 4., p.y * .02, 1.))) : 0.;
-  float dust = (wall || N.y < 0.) ? 0. : smoothstep(.25, .62, fbm3(p * .07 + 3.)) * (1. - glass);
-  vec3 albedo = mix(vec3(.062, .060, .058), vec3(.112, .105, .097), ero) * mix(.55, 1.25, streak) * (.78 + .44 * hp);
-  albedo *= 1. - .5 * runoff;
-  albedo = mix(albedo, vec3(.21, .19, .165), dust * .75);
-  // up close: aggregate, pores, and the grain of the boards it was cast against
-  float board = wall ? vnoise(vec3(u * .8, floor(p.y * 3.2), 4.)) : vnoise(vec3(floor(uv.x * 3.2), uv.y * .8, 4.));
-  float grain = vnoise(p * 9.) * .5 + vnoise(p * 27.) * .5;
-  float pore = (wall ? 1. : .4) * smoothstep(wall ? .74 : .80, .86, vnoise(p * 7.3)) * (1. - smoothstep(.01, .10, fw));
-  albedo *= mix(1., (.72 + .32 * board) * (.62 + .76 * grain), fine) * (1. - .75 * pore);
-  albedo *= mix(1., .22, glass);
-  float cosT = max(dot(Np, V), 0.);
-  float F = .035 + .965 * pow(1. - cosT, 5.);
-  float ao = (1. - seam * .85) * (1. - hole * .9) * (1. - insetAO);
+  // the faces are not flat: a kilometre of casting sags, and bows toward its corners. That is what gathers a reflection
+  vec4 sag = vnoiseD(p * .0085 + 2.);
+  vec3 Np = N;
+#ifndef FREE
+  if (wall) { Np += T0 * uv.x / max(r * .70711, 1.) * .24; Np.y += p.y * .00050; Np.xz *= 1. - .92 * round_; }
+#endif
+  Np += sag.xyz * .030 * slab + B * lipE * .75;
+  Np += (T * (hash11(hc * 91.) - .5) + B * (hash11(hc * 53.) - .5)) * .010 * slab;     // no casting sits quite true
+  Np += (T * (j1.z * .5 + j2.z * .3) + B * (j1.w * .5 + j2.w * .3)) * fade;
 
+  // what has settled on it, what has run down it
+  float facing = n0.y * up;                                             // the lower half hangs upside down: nothing rests there
+#ifndef FREE
+  facing = n0.y;
+#endif
+  float nd = vnoise(vec3(uv.x * .035, uv.y * .15, 3.)) * .6 + vnoise(p * .37 + 7.) * .4;
+  float dust = wall ? smoothstep(-.2, .5, facing) * exp(-foot * .5) * nd * 1.3 : smoothstep(.55, .95, facing) * smoothstep(.05, .75, nd + .5 * exp(-foot * .10) - .45 * exp(-max(edge, 0.) * .22));
+  dust *= slab * (1. - .8 * arris);
+  float run = 0.;
+  if (!wall) dust *= .25 + .75 * smoothstep(2., 40., foot);
+  if (wall) run = smoothstep(.46, .80, vnoise(vec3(uv.x * .42, uv.y * .018, 1.)) * .7 + .3 * vnoise(vec3(uv.x * 1.7, uv.y * .03, 5.))) * (.25 + .9 * exp(-max(edge, 0.) / 16.)) * slab * (1. - smoothstep(2., 7., fw));
+
+  // up close: the grain it was brushed with, pits, the dust of the last thousand years
+  float near = 1. - smoothstep(.05, .30, fw), close = 1. - smoothstep(.010, .045, fw), grain = .5, pit = 0.;
+#ifdef PYR_B
+  if (near > 0.) Np += vnoiseD(p * .62).xyz * .005 * near;            // glass was never brushed: it is only a little uneven
+#else
+  if (near > 0.) {
+    grain = mix(.5, vnoise(vec3(uv.x * 1.1, uv.y * 9., hc * 9.)) * .6 + vnoise(vec3(uv.x * 2.3, uv.y * 31., 4.)) * .4, near);
+    Np += B * (grain - .5) * .10 + vnoiseD(p * .62).xyz * .006 * near;
+    if (close > 0.) {
+      float fine = vnoise(vec3(uv.x * 7., uv.y * 140., 2.)); grain = mix(grain, fine, .4 * close);
+      grain -= .42 * (1. - smoothstep(.0, .035, abs(vnoise(vec3(uv.x * .45, uv.y * 11. + uv.x * .8, 7.)) - .5))) * close * step(.35, hc);
+      vec4 pk = vnoiseD(p * 21.); pit = smoothstep(.86, .95, pk.w + .10 * (sag.w - .5)) * close; Np += pk.xyz * pit * .08 + B * (fine - .5) * .12 * close;
+    }
+  }
+#endif
+  Np = normalize(Np);
+
+  float cosT = max(dot(Np, V), 0.), fr5 = pow(1. - cosT, 5.);
+  float ao = (1. - seam * .85) * (1. - pit * .6) * (1. - .45 * exp(-foot * .16) * slab) * (wall ? 1. : 1. - .75 * exp(-foot * .035) * slab);
   float sh = sunShadow(vW, N);
 #if !defined(FREE) && !defined(COLLAPSE)
   sh *= massShadow(p, N);
 #endif
-  float ndl = max(dot(Np, uSunDir), 0.) * sh;
-  vec3 sunC = vec3(1., .905, .79) * 5.2;
-  vec3 col = albedo * sunC * ndl;
-  // the dust lights it from everywhere: strongest from the star's side
-  vec3 amb = hazeBase(normalize(Np + uSunDir * .25)) * 1.7 + vec3(.022, .025, .031);
-  col += albedo * amb * 2.2 * ao;
-  vec3 H = normalize(uSunDir + V);
-  float wet = mix(.10 + .55 * runoff, 1., glass) * (1. - dust);
-  vec3 env = voidSky(reflect(-V, normalize(mix(N, Np, mix(.8, .25, wet)))));
-  float pane = glass * (1. - uCrystal);
-  env *= mix(1., .16 + .5 * pow(fbm3(vec3(u * .5, p.y * .12, hp * 9.)), 2.) * 2., pane);
-  col += env * F * wet * mix(1., 1.6, glass) * ao;
-  col += sunC * pow(max(dot(Np, H), 0.), mix(26., 900., glass)) * mix(.035, 1.6, glass) * (.4 + wet) * sh * step(0., dot(N, uSunDir));
-  // glass: a little of the star comes through it
-  float back = pow(max(dot(-V, uSunDir), 0.), 4.);
-  col += vec3(.30, .235, .16) * uCrystal * back * (.25 + .75 * smoothstep(.35, .8, fbm3((p - V * 6.) * .05)));
-  // grit that catches the star
-  vec3 gc = floor(p * 2.2);
-  float hg = hash13(gc);
-  vec3 gn = normalize(N + (vec3(hash13(gc + 1.), hash13(gc + 2.), hash13(gc + 3.)) - .5) * .9);
-  col += vec3(1., .93, .82) * step(.9, hg) * pow(max(dot(gn, H), 0.), 700.) * 14. * fine * sh;
+  float ndl = max(dot(Np, uSunDir), 0.) * sh, lit = sh * smoothstep(-.02, .12, dot(N, uSunDir));
+  vec3 sunC = vec3(1., .905, .79) * 5.2, H = normalize(uSunDir + V), R = reflect(-V, Np);
+  vec3 amb = hazeBase(normalize(Np + uSunDir * .25)) * 1.7 + vec3(.016, .018, .022);
+  vec3 col, albedo, F0; float wet;
 
-  col *= ao * .55 + .45;
-  // the line lights its own blade
+#ifdef PYR_A
+  // ── heat-tinted bronze: polished, dark. The heat came in at the edges and spread: a film of oxide there, none in the middle
+  float thick = vnoise(p * .0045 + 5.), soft = .65 + .7 * vnoise(p * .021 + 9.);
+#ifdef FREE
+  float heat = exp(-eS / (1.2 + 2. * thick));
+#else
+  float heat = max(exp(-(wall ? min(min(ar.x, ar.y), min(edge, foot * 1.6)) : edge * 2.) * soft / mix(6., 30., thick)), .6 * exp(-dj * soft / mix(1.5, 7., thick)) * slab);
+#endif
+#ifdef COLLAPSE
+  heat = max(heat, vE.w * .6);
+#endif
+  float film = (.165 + .185 * heat + (grain - .5) * .012) * sqrt(1. - (1. - cosT * cosT) * .45) * 1.08;   // seen aslant it is thinner: the hue walks
+  float dull = clamp(.24 + .10 * (hc - .5) + .16 * run + .5 * dust + .10 * smoothstep(.3, 5., fw) - .12 * glass, .1, 1.);
+  F0 = mix(vec3(.60, .435, .335), heatTint(film) * vec3(.92, .76, .80), heat * .85);
+  F0 *= mix(1., .70 + .60 * grain, near) * (1. - .35 * run);
+  wet = (1. - dust * .92) * (1. - pit * .7);
+  albedo = mix(vec3(.0040, .0031, .0026), vec3(.062, .057, .052), dust * .9) * (.75 + .5 * grain);
+  col = albedo * (sunC * ndl + amb * 2.2 * ao);
+  vec3 F = F0 + (1. - F0) * fr5 * .5;
+  if (!wall) F *= mix(1., .16, slab);                                    // a floor among walls has only their dark to show
+  col += dustEnv(R, dull) * F * wet * ao * 1.25;
+  col += heatTint(film) * vec3(1., .72, .86) * heat * (.35 + .65 * hazeBase(normalize(R + uSunDir * .6)) / .06) * .030 * uHaze * wet * ao * (1. - dust);   // the oxide scatters a little of its own
+  float a1 = mix(.05, .20, dull);
+  col += sunC * F * lit * wet * brushed(H, Np, T, B, a1 * 1.3, a1 * 2.2) * .42;
+#else
+  // ── smoked crystal over copper
+  vec2 px = max(fwidth(uv), vec2(1e-4)); px = max(px, vec2(max(px.x, px.y) * .3));
+  float gz = smoothstep(150., 50., dist) * (1. - smoothstep(.05, .11, max(fwidth(uv.x), fwidth(uv.y)) * .5));   // glitter is for close by
+  float crust = max(max(exp(-min(ar.x, ar.y) / (1.6 + fw * 1.5)) * (wall ? 1. : 0.), exp(-max(edge, 0.) / (1.2 + fw * 1.2))), max(j1.x, .6 * max(abs(j1.z), abs(j1.w))) * (1. - smoothstep(.25, .9, fw))) * slab;
+  float cu = max(rib * smoothstep(1.2, .3, fw), seam * .9);
+  // under the skin: refracted, metres down, the copper it was poured over; and what was caught in it
+  vec3 D = refract(-V, normalize(mix(N, Np, .5)), .66); float path = 7. / max(-dot(D, N), .25);
+  vec2 uq = uv + vec2(dot(D, T), dot(D, B)) * path;
+  float rod = floor(uq.x / 10.7), rx = abs(fract(uq.x / 10.7) - .3 - .4 * hash11(rod + 5.)) * 10.7;
+  float deep = step(.80, hash11(rod)) * exp(-rx * rx / (.035 + fw * fw)) * min(1., .3 / fw) * (.35 + .9 * exp(-pow((fract(uq.y / 70. - uTime * .025 + hash11(rod + 9.)) - .5) * 26., 2.))) * (1. - smoothstep(.3, 1.1, fw));
+  float dull = clamp(.02 + .75 * dust + .12 * run, 0., 1.);
+  wet = (1. - dust * .9) * (1. - .5 * run);
+  F0 = mix(vec3(.085, .092, .108), vec3(.80, .42, .25) * (.16 + 1.1 * pow(vnoise(p * vec3(.13, .035, .13) + 2.), 2.)), cu);
+  albedo = mix(vec3(.0038, .0039, .0044), vec3(.060, .050, .044), max(dust * .85, cu * .22)) * (.75 + .5 * grain);
+  col = albedo * (sunC * ndl + amb * 2.2 * ao);
+  vec3 F = F0 + (1. - F0) * fr5 * (1. - .7 * dull) * .8;
+  if (!wall) F *= mix(1., .25, slab);
+  col += dustEnv(R, dull) * F * wet * ao * mix(vec3(.80, .92, 1.10), vec3(1.15), cu);
+  col += sunC * F * lit * wet * (brushed(H, Np, T, B, mix(.035, .30, dull), mix(.05, .42, dull)) * mix(1.5, .26, cu) + brushed(H, Np, T, B, .30, .6) * .07 * cu);
+  col += vec3(.62, .22, .085) * deep * (1. - fr5) * wet * (1. - cu) * (dustEnv(normalize(N + uSunDir * .3), 1.) * .5 + sunC * lit * .009);
+  // your own light goes in: it wakes the grains it falls on, and shows how deep the glass is
+  vec3 lamp = lampLight(vW, N, V, 0., 1.); float lk = min(lamp.x, 1.);
+  col += vec3(.62, .22, .085) * deep * (1. - cu) * wet * lamp * .30;
+  // the grains. On the edges they stand proud, and catch the star even where the face does not
+  vec3 Hg = normalize(mix(H, normalize(normalize(uLampPos - vW) + V), lk));
+  vec3 g = vec3(0.);
+  if (gz > 0. && lit + lk + crust + dust > .01) {                                  // in the dark, bare glass shows none
+  g = grains(uv, px, Np, T, B, Hg, .10 + .75 * crust + .25 * lk * near, 1.5 + 3.5 * crust, 1.) * (.02 + .16 * lk + max(crust * .8, max(dust * .22, run * .12)));
+  if (lit + lk > .01 && fw < 3.) g += grains(uq, px, N, T, B, Hg, .16, 1.6, 40.) * (.06 + .10 * lk) * wet * (1. - smoothstep(.6, 3., fw));
+  }
+#ifndef FREE
+  g *= 1. + vec3(1., .30, .16) * 5. * uLine * exp(-abs(p.y) / 16.);
+#endif
+  col += g * gz * (vec3(1., .90, .78) * mix(crust, 1.5, lit) + amb * 2.5 + lamp * 2.2) * (1. - .6 * glass);
+#endif
+  // the arris: worn round and bare, it has a normal for every light there is. From far off it is what draws the thing
+  if (arris > .01) {
+    bool side = max(round_.x, round_.y) > lipE;
+    vec3 Ax = !side ? T : round_.x > round_.y ? normalize(vec3(0., N.z, -N.y)) : normalize(vec3(N.y, -N.x, 0.));
+    vec3 Nb = normalize(N - Ax * dot(N, Ax) + (side ? N * vec3(round_.x > round_.y ? -1. : 0., 0., round_.x > round_.y ? 0. : -1.) : vec3(0., up, 0.)));
+    float sky = 1.7, hx = dot(H, Ax), hot = exp(-hx * hx / .03) + .02, le = smoothstep(-.25, .35, dot(Nb, uSunDir)) * sunShadow(vW, Nb);
+#ifdef FREE
+    sky = .02; hot = .004 + pow(max(dot(N, H), 0.), 10.); le *= .5;
+#elif defined(COLLAPSE)
+    sky = .30;
+#else
+    le *= massShadow(p, Nb);
+#endif
+    vec3 bare = ${PYR === 'b' ? 'vec3(.90, .95, 1.05)' : 'vec3(1.05, .93, .78)'};
+    col += arris * bare * (sunC * hot * le * (side ? .60 : .26) + hazeBase(normalize(reflect(-V, Nb) + uSunDir * .35)) * sky * (.25 + .75 * smoothstep(-.7, .4, dot(Nb, uSunDir)))) * (1. - .6 * dust);
+  }
+  // the terminals: the star comes a little way through them
+  float back = pow(max(dot(-V, uSunDir), 0.), 4.);
+#ifdef PYR_B
+  col += vec3(.24, .145, .085) * glass * back * (.18 + .82 * pow(1. - cosT, 2.));   // most where it is thin
+#endif
+
+  // the line: a long emitter. Its light lies along the face as a band, drawn out toward you, and lets go fast
 #ifndef FREE
   float ly = abs(p.y);
-  float lineLight = (exp(-ly / 9.) * 1.3 + exp(-ly / 40.) * .07) * uLine;
-  col += vec3(1., .13, .07) * lineLight * (albedo * 7. + glass * .03) * ao;
+  vec3 out_ = vec3(hn.x, 0., hn.y), Ll = normalize(out_ * max(536. - r, 3.) * .7 - vec3(0., p.y, 0.)), Vp = normalize(V - T * dot(V, T) + 1e-4);
+  float lh = pow(max(dot(Np, normalize(Ll + Vp)), 0.), 7.), fall = (exp(-ly / 6.) * .85 + exp(-ly / 30.) * .075) * smoothstep(92., 76., ly);   // the terraces do not see it
+  col += mix(vec3(1., .13, .065), vec3(1., .34, .20), exp(-ly / 7.)) * fall * uLine * (albedo * 7. + F0 * (.06 + 1.0 * lh) * wet * (.7 + .6 * grain)) * ao;
   // what leaks out of the opening
   vec3 G = vec3(${(346 * 0.5).toFixed(2)}, 93., ${(346 * 0.5).toFixed(2)});
   vec3 toG = G - p; float dG = length(toG);
   float gl = exp(-dG / 9.) * (.15 + .85 * max(dot(Np, toG / dG), 0.)) * uGate;
-  col += mix(vec3(.20, .42, 1.), vec3(1., .36, .10), smoothstep(-6., 6., dot(p.xz - G.xz, vec2(.7071, -.7071)) + 3. * sin(uTime * .7))) * gl * albedo * 5.;
+  col += mix(vec3(.42, .55, .80), vec3(.85, .58, .40), smoothstep(-6., 6., dot(p.xz - G.xz, vec2(.7071, -.7071)) + 3. * sin(uTime * .7))) * gl * (albedo * 3. + F0 * .05);
 #endif
   // the ship's lamp, and one flash
-  col += albedo * lampLight(vW, Np, V, wet * 1.5, 40.) * 3.4 * ao;
+  col += (albedo * 3.4 + F0 * .16) * lampLight(vW, Np, V, wet * 2.2, mix(60., 16., dull)) * ao;
   vec3 tf = uFlash.xyz - vW; float df = length(tf);
-  col += uFlashC * uFlash.w * albedo * (max(dot(Np, tf / max(df, .01)), 0.) + .15) * 40. / (1. + df * df * .02);
+  col += uFlashC * uFlash.w * (albedo + F0 * .06) * (max(dot(Np, tf / max(df, .01)), 0.) + .15) * 40. / (1. + df * df * .02);
 #ifdef COLLAPSE
   // the disc lights everything that falls toward it (uPull.w: how bright it burns)
   vec3 toH = uHole.xyz - vW; float dH = length(toH); toH /= dH;
-  vec3 hcol = vec3(1., .5, .26) * uPull.w * 4. / (1. + dH * dH / 9e4);
-  float hl = max(dot(Np, toH), 0.);
-  col += hcol * (albedo * hl * 2. + pow(max(dot(Np, normalize(toH + V)), 0.), mix(30., 400., glass)) * mix(.08, 1.5, glass) * wet);
+  vec3 hcol = vec3(1., .5, .26) * uPull.w * 4. / (1. + dH * dH / 9e4), Hh = normalize(toH + V);
+  col += hcol * (albedo * max(dot(Np, toH), 0.) * 2. + F0 * wet * (brushed(Hh, Np, T, B, .14, .30) * .5 + .02));
   col += hcol * pow(1. - cosT, 4.) * .05;   // rims against the light
-  // torn and stretched, the stone heats as it falls: red at first, white at the end
+  // torn and stretched, it heats as it falls: red at first, white at the end
   col += mix(vec3(1.2, .22, .07), vec3(2.4, 1.8, 1.4), vHeat * vHeat) * vHeat * vHeat * (1.4 + 2. * glass + 1.5 * seam);
 #endif
   gl_FragColor = vec4(applyFog(col, vW), 1.);
 }`;
 
 const LINE_FRAG = /* glsl */ `
-uniform float uTime; uniform float uLine; varying vec3 vW; varying vec3 vN; varying vec3 vL;
+uniform float uTime; uniform float uLine; uniform vec3 uCamPos; varying vec3 vW; varying vec3 vN; varying vec3 vL;
 #ifdef COLLAPSE
 varying float vHeat;
 #endif
 void main(){
   float flick = .92 + .08 * sin(uTime * 2.3) * sin(uTime * 3.7 + vL.x * .02);
-  vec3 c = mix(vec3(1.9, .16, .08), vec3(3.6, 2.1, 1.7), smoothstep(1.3, 0., abs(vL.y)));
+  // a hard thread in a red bed. From close by the bed is only embers, or its glow hides the faces it runs between
+  float away = smoothstep(150., 1300., distance(uCamPos, vW));
+  vec3 c = mix(vec3(1.9, .16, .08) * mix(.42, 1., away), vec3(3.6, 2.1, 1.7) * mix(.62, 1., away), smoothstep(mix(.85, 1.3, away), 0., abs(vL.y)));
 #ifdef COLLAPSE
   // drawn out into a spiral, it burns brighter and goes out before it reaches the dark
   c *= (1. + vHeat * 2.) * (1. - smoothstep(.55, .95, vHeat));
@@ -478,7 +620,7 @@ function makeRibs() {
   for (const [sx, sz] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
     for (const [z0, r0, z1, r1] of WALLS) for (const h of [1, -1]) {
       const half = (Math.min(r0, r1) * Math.SQRT1_2) - 5;
-      for (let u = -half; u < half; u += 7 + rnd() * 24) {
+      for (let u = -half; u < half; u += 26 + rnd() * 70) {
         if (h > 0 && z0 === 88 && sx > 0 && sz > 0 && Math.abs(u) < 26) continue; // the opening
         const f0 = h > 0 ? 0.14 + rnd() * 0.3 : 0, f1 = rnd() < 0.3 ? 0.55 + rnd() * 0.35 : 1;
         const g = (f) => [z0 + (z1 - z0) * f, r0 + (r1 - r0) * f];
@@ -488,8 +630,8 @@ function makeRibs() {
       }
     }
     // the pedestal under the lower terminal, and the hanging blade: long keels running in to the stem
-    for (let u = -52; u < 52; u += 6 + rnd() * 9) fin(sx, sz, -266, 92, -(330 + rnd() * 58), 92, u, 0.7 + rnd() * 1.5, 1 + rnd() * 3, 0.8 + rnd() * 2);
-    for (let u = -230; u < 230; u += 9 + rnd() * 34) {
+    for (let u = -52; u < 52; u += 13 + rnd() * 22) fin(sx, sz, -266, 92, -(330 + rnd() * 58), 92, u, 0.7 + rnd() * 1.5, 1 + rnd() * 3, 0.8 + rnd() * 2);
+    for (let u = -230; u < 230; u += 30 + rnd() * 90) {
       const lim = (r) => Math.abs(u) < r * Math.SQRT1_2 - 4;
       if (!lim(420)) continue;
       const f0 = rnd() * 0.3, f1 = 0.6 + rnd() * 0.4, g = (f) => [-(14 + 74 * f), 508 - 98 * f];
@@ -506,12 +648,13 @@ function makeRibs() {
 // ── The drift: slabs broken off something, turning slowly in the dust. They have weight: they can be hit, and they hit.
 const SLAB_VERT = /* glsl */ `
 ${COLLAPSE_GLSL}
-attribute vec4 aS; varying vec3 vW; varying vec3 vN; varying vec3 vL; varying float vHeat; varying float vHurt;
+attribute vec4 aS; attribute vec3 aE; varying vec4 vE; varying vec3 vW; varying vec3 vN; varying vec3 vL; varying vec3 vN0; varying float vHeat; varying float vHurt;
 void main(){
   mat4 M = modelMatrix * instanceMatrix;
   vec4 w = M * vec4(position, 1.); vec3 n = normalize(mat3(M) * (normal / vec3(dot(instanceMatrix[0].xyz, instanceMatrix[0].xyz), dot(instanceMatrix[1].xyz, instanceMatrix[1].xyz), dot(instanceMatrix[2].xyz, instanceMatrix[2].xyz))));
   vec3 sc = vec3(length(instanceMatrix[0].xyz), length(instanceMatrix[1].xyz), length(instanceMatrix[2].xyz));
-  vL = position * sc + aS.xyz * 90.; vHeat = 0.; vHurt = aS.w;
+  vL = position * sc + aS.xyz * 90.; vN0 = normal; vHeat = 0.; vHurt = aS.w; vE = vec4(aE * (sc.x + sc.y + sc.z) / 3., 0.);
+  n = normalize(n + normalize(mat3(M) * position) * .30);   // its faces are bowed: each gathers a reflection of its own
   if (uHole.w > 0.) pull(w.xyz, n, M[3].xyz, fract(aS.xyz * 7.3), vHeat);
   vW = w.xyz; vN = n; gl_Position = projectionMatrix * viewMatrix * w;
 }`;
@@ -534,6 +677,16 @@ function makeSlabs() {
     const geo = new ConvexGeometry(pts), cap = Math.ceil(SLABS / 6) + CHUNKS / 6;
     const aS = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4); aS.setUsage(THREE.DynamicDrawUsage);
     geo.setAttribute('aS', aS);
+    {   // how far each corner is from its triangle's three sides; a side shared with a coplanar neighbour is no edge
+      const P = geo.attributes.position, N = geo.attributes.normal, n = P.count, E = new Float32Array(n * 3), key = (i) => [P.getX(i), P.getY(i), P.getZ(i)].map((x) => x.toFixed(4)).join(), sides = new Map();
+      const side = (i, j) => [key(i), key(j)].sort().join('|'), nor = (i) => new THREE.Vector3().fromBufferAttribute(N, i), at = (i) => new THREE.Vector3().fromBufferAttribute(P, i);
+      for (let i = 0; i < n; i++) { const s = side(i, i - i % 3 + (i + 1) % 3); (sides.get(s) ?? sides.set(s, []).get(s)).push(nor(i)); }
+      for (let t = 0; t < n; t += 3) for (let k = 0; k < 3; k++) {
+        const a = t + k, b = t + (k + 1) % 3, c = t + (k + 2) % 3, m = sides.get(side(a, b)), real = m.length < 2 || m[0].dot(m[1]) < 0.999, A = at(a), d = at(b).sub(A).normalize(), e = at(c).sub(A);
+        E[a * 3 + k] = E[b * 3 + k] = real ? 0 : 1e3; E[c * 3 + k] = real ? e.addScaledVector(d, -e.dot(d)).length() : 1e3;
+      }
+      geo.setAttribute('aE', new THREE.BufferAttribute(E, 3));
+    }
     const m = new THREE.InstancedMesh(geo, mat, cap); m.frustumCulled = false; m.count = 0;
     group.add(m); kinds.push(m);
   }
@@ -627,12 +780,13 @@ function makeSlabs() {
 
 // ── The others: shapes in the haze, kilometres off. You never reach them. It was not the only one.
 const FAR_FRAG = /* glsl */ `
-${NOISE}${SKY}${FOG}
+${NOISE}${SKY}${FOG}${SKIN}
 uniform float uFar; varying vec3 vW; varying vec3 vN; varying vec3 vL;
 void main(){
   vec3 dir = normalize(vW - uCamPos); float d = distance(vW, uCamPos);
   float f = 1. - exp(-d * .000215 * (1. + 1.2 * smoothstep(700., -900., vW.y)));
-  vec3 col = vec3(.006, .0062, .007) + vec3(.02, .018, .015) * max(dot(normalize(vN), uSunDir), 0.) * (.6 + .4 * vnoise(vW * .01));
+  vec4 sag = vnoiseD(vW * .0016);
+  vec3 col = vec3(.004) + dustEnv(reflect(dir, normalize(normalize(vN) + sag.xyz * .10)), .9) * ${PYR === 'b' ? 'vec3(.07, .08, .095)' : 'heatTint(.14 + .22 * sag.w) * vec3(.55, .42, .32)'};
   gl_FragColor = vec4(mix(col, voidSky(dir), clamp(max(f, 1. - uFar), 0., 1.)), 1.);
 }`;
 function makeFar() {
@@ -820,19 +974,25 @@ const FINAL = {
     // its disc (xy toward the near side, z cos of the tilt, w outer radius), a ripple's radius, and the failing picture
     uLens: { value: new THREE.Vector4() }, uDisc: { value: new THREE.Vector4() }, uRipple: { value: 0 }, uGlitch: { value: 0 },
     // the portal: the shutter stays open and what is bright is dragged sideways, its colours arriving apart
-    uDrag: { value: 0 } },
+    uDrag: { value: 0 },
+    // v6-worlds: where we are (0 the void, 1 and 2 the planets), the planets' grade, the flood of light in the glass (rgb, how much)
+    uWorld: { value: 0 }, uLift: { value: new THREE.Vector3() }, uGamma: { value: new THREE.Vector3(1, 1, 1) }, uGain: { value: new THREE.Vector3(1, 1, 1) }, uVeil: { value: new THREE.Vector4(0, 0, 0, 0) },
+    // the void's photography. 1: a desert picture — a clean large-format lens, a fine grain, warm sand in the light and the dark held soft. 0 (?grade=v5): the found footage it was
+    uDune: { value: new URLSearchParams(`${location.search}&${location.hash.slice(1)}`).get('grade') === 'v5' ? 0 : 1 } },
   vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = vec4(position.xy, 0., 1.); }',
   fragmentShader: /* glsl */ `
   uniform sampler2D tDiffuse; uniform float uTime, uExposure, uGrain, uOpen, uFade; uniform vec2 uRes; varying vec2 vUv;
   uniform vec4 uLens, uDisc; uniform float uRipple, uGlitch, uDrag;
+  uniform float uWorld; uniform vec3 uLift, uGamma, uGain; uniform vec4 uVeil; // v6-worlds
+  uniform float uDune;
   float h(vec2 p){ vec3 p3 = fract(vec3(p.xyx) * .1031); p3 += dot(p3, p3.yzx + 33.33); return fract((p3.x + p3.y) * p3.z); }
   vec3 aces(vec3 x){ return clamp((x * (2.51 * x + .03)) / (x * (2.43 * x + .59) + .14), 0., 1.); }
   void main(){
     // found footage: the film moves in the gate at 12 frames a second, a hair at a time
     float fr = floor(uTime * 12.);
-    vec2 uv = vUv + (vec2(h(vec2(fr, 1.)), h(vec2(fr, 2.))) - .5) * vec2(.0006, .001);
+    vec2 uv = vUv + (vec2(h(vec2(fr, 1.)), h(vec2(fr, 2.))) - .5) * vec2(.0006, .001) * (1. - .7 * uDune);
     vec2 q = uv - .5;
-    float ca = dot(q, q) * .016;
+    float ca = dot(q, q) * mix(.016, .0045, uDune);
     // the picture fails: bands slip, blocks fall out of place, the resolution goes, the channels part
     vec2 split = vec2(0.);
     float gf = floor(uTime * 24.);
@@ -891,7 +1051,12 @@ const FINAL = {
     c = aces(c * uExposure * (1. + (h(vec2(fr, 3.)) - .5) * .03));
     // a light leak drifting along one edge
     vec2 lq = (vUv - vec2(-.08 + .1 * sin(uTime * .043), .78 + .12 * sin(uTime * .029))) * vec2(1.3, 1.);
-    c += vec3(1., .38, .14) * smoothstep(.75, 0., length(lq)) * .045 * (.6 + .4 * sin(uTime * .31));
+    c += vec3(1., .38, .14) * smoothstep(.75, 0., length(lq)) * .045 * (.6 + .4 * sin(uTime * .31)) * (1. - .7 * uDune);
+    { // the desert picture: colour gives way to tone, the light goes to sand and the shade to a warm grey, and black never quite closes
+      float l = dot(c, vec3(.299, .587, .114)); vec3 d = mix(vec3(l), c, .80);
+      d *= mix(vec3(.985, .99, 1.), vec3(1.075, 1., .875), smoothstep(.05, .75, l)); d = d * .972 + vec3(.017, .015, .013);
+      c = mix(c, d, uDune);
+    }
     c += vec3(.004, .003, .009) * (1. - c);
     c *= 1. - dot(q, q) * 1.05;
     c = pow(c, vec3(1. / 2.2));
@@ -899,21 +1064,30 @@ const FINAL = {
     float t = floor(uTime * 24.);
     vec3 g = vec3(h(px + t * 13.1), h(px * 1.3 + t * 7.7), h(px * .7 + t * 3.3)) - .5;
     float lum = dot(c, vec3(.299, .587, .114));
-    c += (g.r * .8 + g * .2) * uGrain * (.55 + .9 * (1. - lum));
+    c += (g.r * .8 + g * .2) * uGrain * (.55 + .9 * (1. - lum)) * (1. - .42 * uDune);
     // dust on the print, one frame at a time, and now and then a scratch
     float cs = uRes.y * .035;
     vec2 cell = floor(px / cs);
-    if (h(cell + fr * 17.31) > .9993) {
+    if (h(cell + fr * 17.31) > .9993 + .0005 * uDune) {
       vec2 f = fract(px / cs) - .5 + (vec2(h(cell + fr), h(cell - fr)) - .5) * .5;
       float d = length(f * vec2(1., .6 + h(cell * 1.7))) ;
       c = mix(c, vec3(h(cell * 3. + fr) > .6 ? .82 : .015), smoothstep(.1, .03, d) * .75);
     }
     float sw = floor(uTime * .6);
-    if (h(vec2(sw, 9.)) > .55) {
+    if (h(vec2(sw, 9.)) > .55 + .37 * uDune) {
       float x = h(vec2(sw, 10.)) + (h(vec2(fr, 11.)) - .5) * .0025;
       float sc = 1. - smoothstep(0., 1.2 / uRes.x, abs(vUv.x - x));
       c = mix(c, vec3(.8, .78, .74), sc * .22 * step(.35, h(vec2(fr, floor(vUv.y * 5.)))));
     }
+    // v6-worlds: on the planets the picture is clean, large format: no weave, no leak, no scratches, a fine grain, a soft shoulder
+    if (uWorld > 0.) {
+      vec3 w = texture2D(tDiffuse, vUv).rgb; vec2 e = vUv - .5;
+      w += vec3(1., .34, .12) * pow(max(dot(w, vec3(.299, .587, .114)) - .7, 0.), 1.4) * .10;
+      w = aces(w * uExposure * 1.05) * uGain + uLift; w *= 1. - dot(e, e) * .62;
+      w = pow(max(w, 0.), uGamma / 2.2); w += (g.r * .8 + g * .2) * .030 * (.5 + .6 * (1. - lum));
+      c = mix(c, w, min(uWorld, 1.));
+    }
+    c = mix(c, uVeil.rgb * (1. - .35 * dot(vUv - .5, vUv - .5)), uVeil.w);
     // the slit opens: a white line that becomes the page
     float w = uOpen * uOpen * .62;
     float band = 1. - smoothstep(w, w + .002 + uOpen * .02, abs(vUv.y - .5));

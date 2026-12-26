@@ -1,10 +1,10 @@
-// node verify/ship.mjs — flies the ship through everything it can do and checks that nothing is compiled or created on the way, that the feet find the ground, that it mends, and what it costs
+// [SHIP=nave1] node verify/ship.mjs — flies the ship through everything it can do and checks that nothing is compiled or created on the way, that the feet find the ground, that it mends, and what it costs
 import { chromium } from 'playwright';
 import assert from 'node:assert';
 const b = await chromium.launch({ channel: 'chrome', headless: true, args: ['--use-angle=metal', '--enable-gpu', '--ignore-gpu-blocklist'] });
 const p = await b.newPage({ viewport: { width: 1728, height: 1000 }, deviceScaleFactor: 2 }), errs = [];
 p.on('pageerror', (e) => errs.push(e.message)); p.on('console', (m) => m.type() === 'error' && errs.push(m.text()));
-await p.goto((process.env.URL || 'http://localhost:5199/') + '?shot=ship'); await p.waitForFunction(() => window.__dbg, null, { timeout: 40000 }); await p.waitForTimeout(1500);
+await p.goto((process.env.URL || 'http://localhost:5199/') + '?shot=ship' + (process.env.SHIP ? '&ship=' + process.env.SHIP : '')); await p.waitForFunction(() => window.__dbg, null, { timeout: 40000 }); await p.waitForTimeout(1500);
 const r = await p.evaluate(async () => {
   const { ship, ext, composer } = window.__dbg, T = window.__T3, R = window.__r, S = window.__S, out = {}; S.paused = true; ship.root.position.set(-180, 300, 1150);
   const v = () => new T.Vector3(), snap = () => [R.info.programs.length, R.info.memory.geometries, R.info.memory.textures].join('/'), draw = () => { composer.render(); return snap(); };
@@ -21,7 +21,7 @@ const r = await p.evaluate(async () => {
   // what it costs: the scene with it and without
   R.info.autoReset = false; const count = () => { R.info.reset(); R.shadowMap.needsUpdate = true; composer.render(); return [R.info.render.calls, R.info.render.triangles]; }; const px = new Uint8Array(4), gpu = () => { const a = performance.now(); for (let i = 0; i < 30; i++) composer.render(); V.readPixels(0, 0, 1, 1, V.RGBA, V.UNSIGNED_BYTE, px); return (performance.now() - a) / 30; };
   { const a = performance.now(); for (let i = 0; i < 2000; i++) ship.animate(1 / 60, S.t += 1 / 60, 0, () => null, { boost: 1, thrust: 1 }); out.animateMs = +((performance.now() - a) / 2000).toFixed(4); ship.wreck({}); const b = performance.now(); for (let i = 0; i < 2000; i++) ship.animate(1 / 60, S.t += 1 / 60, 0, () => null, {}); out.wreckMs = +((performance.now() - b) / 2000).toFixed(4); ship.mend(); ship.materialize(1); }
-  out.uniforms = [59 * 6, V.getParameter(V.MAX_VERTEX_UNIFORM_VECTORS)]; step(60, 0, { boost: 1, thrust: 1 }); const A = count(); gpu(); const ga = gpu(); ship.root.visible = false; const B = count(), gb = gpu(); ship.root.visible = true; R.info.autoReset = true;
+  out.uniforms = [(() => { let m = 0; ship.root.traverse((o) => { const a = o.geometry?.attributes._part; if (a) for (let i = 0; i < a.count; i++) m = Math.max(m, a.getX(i)); }); return m + 1; })() * 6, V.getParameter(V.MAX_VERTEX_UNIFORM_VECTORS)]; step(60, 0, { boost: 1, thrust: 1 }); const A = count(); gpu(); const ga = gpu(); ship.root.visible = false; const B = count(), gb = gpu(); ship.root.visible = true; R.info.autoReset = true;
   out.calls = A[0] - B[0]; out.tris = A[1] - B[1]; out.frameMs = [+ga.toFixed(2), +gb.toFixed(2)];
   return out;
 });

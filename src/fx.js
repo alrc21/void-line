@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { NOISE } from './glsl.js';
+import { PYR } from './exterior.js';
 
 // Effects outside: one pool of light particles, craters where heavy things land, the shock front, the summoning shard.
 // Everything is built here once, at boot: nothing is created (or compiled) during play.
@@ -28,7 +29,7 @@ const CRATER_VERT = /* glsl */ `
 varying vec2 vUv; void main(){ vUv = uv * 2. - 1.; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.); }`;
 const CRATER_FRAG = /* glsl */ `
 ${NOISE}
-uniform float uAge, uK, uSeed; varying vec2 vUv;
+uniform float uAge, uK, uSeed, uSkin; varying vec2 vUv;
 void main(){
   float r = length(vUv) * 1.7;                  // the bowl has radius 1 inside a quad of 1.7
   float a = atan(vUv.y, vUv.x);
@@ -44,6 +45,23 @@ void main(){
   float alpha = bowl * (.55 + .3 * (1. - r)) * (.7 + .3 * fine);          // darkness of the hollow
   col += vec3(.55, .52, .6) * lip * (.25 + .25 * fine) * (.4 + .6 * uK); // the lip catches the star
   alpha = max(alpha, lip * .5);
+  // on the structure (uSkin 1) the mark is in its own material, not in rock
+  if (uSkin > .5) {
+    crack *= .06;                               // metal and glass do not craze like rock
+    // torn, never round: the edge runs out along the cracks. Only the side of the lip that faces the star shows any light
+    float tear = vnoise(vec3(cos(a) * 1.6, sin(a) * 1.6, uSeed)) * .8 + vnoise(vec3(cos(a) * 5., sin(a) * 5., uSeed + 4.)) * .5;
+    float q = r * (.62 + tear * .85), pit = 1. - smoothstep(.30, .78, q), rim = smoothstep(.52, .74, q) * (1. - smoothstep(.74, 1.0, q));
+    float lit = .12 + .88 * smoothstep(-.1, .9, dot(vUv / max(length(vUv), .01), vec2(cos(uSeed), sin(uSeed)))) * fine;
+${PYR === 'b' ? /* glsl */ `    // crystal: shells of fracture round a crushed heart, a thread of copper laid bare
+    float shell = pow(abs(fract(q * 3.2 + tear) - .5) * 2., 10.) * smoothstep(1.55, .6, q) * smoothstep(.3, .6, q);
+    float gr = step(.90, hash13(vec3(floor(vUv * 44.), uSeed))) * smoothstep(.45, .1, length(fract(vUv * 44.) - .5)) * smoothstep(1.15, .3, q);
+    col = vec3(.20, .22, .26) * (rim * .35 + shell * .45) * lit + vec3(.30, .125, .06) * pow(pit, 3.) * fine * .18 + vec3(.80, .74, .66) * gr * lit * .8;
+    alpha = max(max(pit * .8, (rim * .5 + shell * .5) * lit), gr);` : /* glsl */ `    // bronze: a dark pit, a bright burr on one side, and the blue the heat left, soaking away
+    float soak = smoothstep(1.6, .7, q) * smoothstep(.5, .8, q);
+    vec3 tint = (.5 + .5 * cos(6.2832 * mix(.40, .20, clamp((q - .7) / .9, 0., 1.)) / vec3(.65, .53, .45))) * vec3(.075, .056, .046);
+    col = mix(tint * soak, vec3(.46, .35, .26) * lit, rim * lit) + vec3(.030, .021, .016) * pit * fine;
+    alpha = max(max(pit * .88, rim * lit * .9), soak * .42);`}
+  }
   float heat = exp(-uAge * 1.4) * uK;
   col += vec3(1., .32, .2) * crack * heat * 4.;  // hot for a breath
   alpha = max(alpha, crack * (.45 + heat));
@@ -155,7 +173,7 @@ export function makeFX(scene) {
   const cGeo = new THREE.PlaneGeometry(1.7 * 2, 1.7 * 2);
   for (let i = 0; i < 26; i++) { // the guns use them too
     const m = new THREE.Mesh(cGeo, new THREE.ShaderMaterial({
-      uniforms: { uAge: { value: 99 }, uK: { value: 0 }, uSeed: { value: i * 7.13 } }, vertexShader: CRATER_VERT, fragmentShader: CRATER_FRAG,
+      uniforms: { uAge: { value: 99 }, uK: { value: 0 }, uSeed: { value: i * 7.13 }, uSkin: { value: 0 } }, vertexShader: CRATER_VERT, fragmentShader: CRATER_FRAG,
       transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
     }));
     m.visible = false; m.renderOrder = 2;
@@ -170,7 +188,7 @@ export function makeFX(scene) {
     m.quaternion.setFromUnitVectors(Z_AXIS, _n.copy(normal).normalize());
     m.rotateZ(Math.random() * 6.28);
     m.scale.setScalar(radius);
-    m.material.uniforms.uAge.value = 0; m.material.uniforms.uK.value = k; m.material.uniforms.uSeed.value = Math.random() * 100;
+    m.material.uniforms.uAge.value = 0; m.material.uniforms.uK.value = k; m.material.uniforms.uSeed.value = Math.random() * 100; m.material.uniforms.uSkin.value = at.y > 100 ? 1 : 0;   // the floor is still stone
     m.visible = true;
   }
 

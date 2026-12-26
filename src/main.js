@@ -5,17 +5,18 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import glyph from '../brand/glyph.svg?raw';
 import structureUrl from './models/structure.glb?inline'; // inlined: the artifact host does not serve .glb
 import figuresUrl from './models/figures.glb?inline';
-import avatarUrl from './models/avatar.glb?inline';
 import motionUrl from './models/motion.glb?inline';
-import shipUrl from './models/ship.glb?inline';
-import { buildExterior, buildPost, U, PLATFORM, GATE, gateFrame, inGate, topAt, structureRadius, pushOutOfStructure, rayStructure, SUN } from './exterior.js';
+import { buildExterior, buildPost, U, PLATFORM, GATE, gateFrame, inGate, topAt, structureRadius as stoneRadius, pushOutOfStructure, rayStructure, SUN } from './exterior.js'; // v6-worlds: structureRadius renamed on import, wrapped below
 import { makeShip, SHIP_K } from './ship.js';
-import { makeHumanoid, setHumanoidAssets, skinMaterial } from './avatar.js';
+import { makeHumanoid, setHumanoidAssets } from './avatar.js';
+import { SHIPS, SUBJECTS, pick, choose } from './roster.js';
 import { buildInterior } from './interior.js';
 import { makeAudio } from './audio.js';
 import { makeCollapse } from './collapse.js';
 import { makeFX } from './fx.js';
 import { makeShots } from './shots.js';
+import { makeApex, apexRadius } from './apex.js'; // v6-worlds
+import { makeWorlds } from './worlds.js'; // v6-worlds
 
 const $ = (s) => document.querySelector(s);
 const body = document.body;
@@ -34,7 +35,11 @@ const SHIP_SPAWN = new THREE.Vector3(13, HOVER, 1585);
 const GRAV = 17;      // on foot: heavy. The apex of a jump hangs a moment (see walkOut)
 const HERO_K = 1.2;   // the subject stands a head taller than a man
 const STEP = 0.6;     // what you walk up without thinking
+// v6-gait: paces on foot (m/s), and what the legs can do: push off with so much, brake with a little more (m/s²)
+const WALK = 1.55, RUN = 5.25, PUSH = 3.9, BRAKE = 5.4;
 
+// v6-worlds: on foot, for the camera and for wreckage the landing on the summit is part of the stone (it can be climbed)
+const structureRadius = (ay) => Math.max(stoneRadius(ay), apexRadius(ay));
 const clamp = THREE.MathUtils.clamp, lerp = THREE.MathUtils.lerp;
 const smooth = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 const lerpAngle = (a, b, t) => a + Math.atan2(Math.sin(b - a), Math.cos(b - a)) * t;
@@ -67,6 +72,14 @@ const decode = (el, text, ms = 650) => {
 const TITLE = 'Location index:\nnull entry';
 
 const loader = new GLTFLoader();
+// A glb's own images: GLTFLoader turns each into a blob: URL and fetches it, and the artifact host's CSP (connect-src 'self') refuses that fetch:
+// the subject would arrive with no textures. The Blob is decoded as it is instead, and no URL is ever asked for.
+const blobs = new Map(), mkUrl = URL.createObjectURL.bind(URL);
+URL.createObjectURL = (b) => { const u = mkUrl(b); blobs.set(u, b); return u; };
+loader.register((parser) => {
+  parser.textureLoader = { isImageBitmapLoader: true, load: (url, ok, _, bad) => { const b = blobs.get(url); blobs.delete(url); createImageBitmap(b, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }).then(ok, bad); } };
+  return { name: 'VOID_blob_images' };
+});
 const progress = [0, 0, 0, 0, 0];
 const setLoad = () => {
   const p = progress.reduce((a, b) => a + b, 0) / progress.length;
@@ -86,13 +99,17 @@ const load = (dataUrl, i) => new Promise((res, rej) => {
 init().catch((e) => { $('#load').textContent = 'Signal lost'; console.error(e); });
 
 async function init() {
-  const [structGltf, figGltf, avatarGltf, motionGltf, shipGltf] = await Promise.all([load(structureUrl, 0), load(figuresUrl, 1), load(avatarUrl, 2), load(motionUrl, 3), load(shipUrl, 4)]);
-  setHumanoidAssets(avatarGltf, motionGltf);
+  // the ship and the subject were chosen before this ran (roster.js); each comes as its own chunk
+  const shipPick = pick(SHIPS, 'ship'), subjPick = pick(SUBJECTS, 'subject');
+  const [structGltf, figGltf, motionGltf, shipDef, subjDef] = await Promise.all([load(structureUrl, 0), load(figuresUrl, 1), load(motionUrl, 3), shipPick.load().then((m) => m.default), subjPick.load().then((m) => m.default)]);
+  const [avatarGltf, shipGltf] = await Promise.all([load(subjDef.glb, 2), load(shipDef.glb, 4)]);
+  const subj = { rim: 5, key: 2.6, ...subjDef, ...subjPick.over };
+  window.__pick = { ship: shipPick.id, subject: subjPick.id };
+  setHumanoidAssets(avatarGltf, motionGltf, subj);
 
   const ext = buildExterior(structGltf, renderer);
   const { composer, final } = buildPost(renderer, ext.scene, camera);
-  const skins = { white: skinMaterial('white'), black: skinMaterial('black') };
-  const hero = makeHumanoid(skins.white);
+  const hero = makeHumanoid();
   hero.root.scale.setScalar(HERO_K);
   ext.scene.add(hero.root);
   // light particles, craters, the shock front, the shard: all built now (see fx.js)
@@ -103,8 +120,9 @@ async function init() {
   const rim = new THREE.SpotLight(0xb8c4ff, 0, 16, 0.55, 0.5, 1.2);
   const key = new THREE.SpotLight(0xf4eee6, 0, 20, 0.42, 0.65, 1.2);
   ext.scene.add(rim, rim.target, key, key.target);
-  const ship = makeShip(U, { gltf: shipGltf, renderer });
+  const ship = makeShip(U, { gltf: shipGltf, renderer, maps: shipDef.maps, spec: shipDef.spec });
   ext.scene.add(ship.root, ship.legsGroup);
+  const apex = makeApex(ext); // v6-worlds
   const inside = buildInterior(renderer, figGltf);
   const db = renderer.getDrawingBufferSize(new THREE.Vector2());
   inside.setSize(db.x, db.y, DPR);
@@ -112,7 +130,7 @@ async function init() {
   const sfx = new Proxy({}, { get: (_, k) => (...a) => audio?.[k]?.(...a) });
 
   const S = {
-    mode: 'boot', t: 0, paused: false, skin: 'white',
+    mode: 'boot', t: 0, paused: false,
     yaw: 0, pitch: 0.06, yawT: 0, pitchT: 0.06,
     pos: SPAWN.clone(), vel: new THREE.Vector3(), vy: 0, grounded: true, fallT: 0, safe: SPAWN.clone(), facing: 0, step: 0,
     sh: { pos: SHIP_SPAWN.clone(), vel: new THREE.Vector3(), yaw: 0.5, land: 1, want: 1, boost: 0, kneel: 0, yawRate: 0, mat: 1, matV: 0, merge: 0, rx: 0, rz: 0, kick: new THREE.Vector2(), kickV: new THREE.Vector2(), crashCd: 0 },
@@ -123,19 +141,25 @@ async function init() {
     told: new Set(), hint: false, hintT: 0,
     // v5: the wreck (its own clock, its slow motion), the gun's cadence, the portal's hold on the body, the way back out
     slow: 1, wreckT: 0, dmg: 0, gunT: 0, barrel: 0, grip: 0, shove: 0, fray: 0, noEnter: false, exitT: 0, exitBy: null, sunK: 1,
+    world: 0, arrT: 99, from: 1, to: 0, // v6-worlds: 0 the void, 1 and 2 the planets; seconds since arriving; the glass you went in by
   };
   window.__S = S;
   window.__gait = hero.gait;
-  const setSkin = (k) => {
-    S.skin = k;
-    hero.root.traverse((o) => { if (o.isMesh && o !== hero.visor) o.material = skins[k]; });
-    document.querySelectorAll('[data-skin]').forEach((b) => b.setAttribute('aria-pressed', b.dataset.skin === k));
-  };
-  document.querySelectorAll('[data-skin]').forEach((b) => { b.onclick = () => setSkin(b.dataset.skin); });
-  setSkin('white');
+  // the boot card: one row per list; choosing writes the hash and reloads, so the choice is made before anything is built
+  for (const [key, list, cur] of [['subject', SUBJECTS, subjPick], ['ship', SHIPS, shipPick]]) {
+    const row = document.querySelector(`[data-choose="${key}"]`);
+    if (!row) continue;
+    for (const e of list) {
+      if (e.card === false) continue;
+      const b = document.createElement('button');
+      b.dataset.id = e.id; b.setAttribute('aria-pressed', e === cur); b.innerHTML = `<img src="${e.thumb}" alt="">${e.name}`;
+      b.onclick = (ev) => { ev.stopPropagation(); if (e !== cur) choose(key, e.id); };
+      row.append(b);
+    }
+  }
   const lampO = { pos: new THREE.Vector3(), dir: new THREE.Vector3(0, 0, -1) };
   const heroLights = () => {
-    const dim = 1 - 0.985 * S.grip; rim.intensity = (S.skin === 'black' ? 16 : 5) * dim; key.intensity = (S.skin === 'black' ? 9 : 2.6) * dim;
+    const dim = 1 - 0.985 * S.grip; rim.intensity = subj.rim * dim; key.intensity = subj.key * dim;
     rim.position.copy(S.pos).addScaledVector(fwd(S.yaw), 5).setY(S.pos.y + 4.5);
     rim.target.position.copy(S.pos).setY(S.pos.y + 1);
     key.position.copy(S.pos).addScaledVector(fwd(S.yaw), -4).addScaledVector(right(S.yaw), 3).setY(S.pos.y + 7);
@@ -164,7 +188,7 @@ async function init() {
   // ── input ──────────────────────────────────────────────────────────────
   const keys = new Set();
   let locked = false, freeLook = false, dragging = false;
-  const playing = () => ['intro', 'walk', 'ship', 'inside', 'board', 'leave', 'collapse', 'wreck', 'wake', 'enter', 'exit', 'emerge'].includes(S.mode);
+  const playing = () => ['intro', 'walk', 'ship', 'inside', 'board', 'leave', 'collapse', 'wreck', 'wake', 'enter', 'exit', 'emerge', 'world', 'transit'].includes(S.mode); // v6-worlds: the last two
   const k = (...codes) => (codes.some((c) => keys.has(c)) ? 1 : 0);
   // any key or click moves on: from the boot card, through the intro, out of the pause
   const skipIntro = () => { if (S.mode === 'intro' && S.introT > 1.2) S.introT = Math.max(S.introT, 7.4); };
@@ -176,7 +200,7 @@ async function init() {
     keys.add(e.code);
     skipIntro();
     if (e.code === 'KeyE' && !S.paused) use();
-    if (e.code === 'Space' && S.mode === 'walk' && !S.paused) S.jumpQ = true;
+    if (e.code === 'Space' && (S.mode === 'walk' || S.mode === 'world') && !S.paused) S.jumpQ = true; // v6-worlds
     if (e.code === 'KeyQ' && !S.paused && !e.repeat) callShip();
     if ((e.code === 'ShiftLeft' || e.code === 'ShiftRight') && S.mode === 'walk' && S.climb && !e.repeat) S.dynoQ = true;
     if (e.code === 'KeyH' && S.told.has('board') && !S.paused) showHint();
@@ -221,6 +245,9 @@ async function init() {
     hush: () => { cancelLater(); clearTimeout(txTimer); txEl.classList.remove('on'); setPrompt(''); } });
 
   const shots = makeShots({ scene: ext.scene, ext, fx, floorAlive: () => floorAlive(), onHit: (far, slab) => sfx.strike(far, !!slab) });
+  // v6-worlds: the planets behind the glass at the summit. Built here, warmed with the rest below
+  const W = makeWorlds({ scene: ext.scene, ext, hero, fx, camera, final, rim, key, renderer, S, sfx, apex, HERO_K, fwd, right, tx: (t, h) => tx(t, h), setPrompt, groundAt: (p) => groundAt(p), footGround: (x, y, z) => footGround(x, y, z), walkOut: (dt) => walkOut(dt),
+    stage: (on) => { body.classList.toggle('is-cine', on); if (on) { cancelLater(); clearTimeout(txTimer); txEl.classList.remove('on'); setHelp(''); } } });
   await ship.ready;
   // compile every shader behind the boot card: the plume, the beam, the ring, the other skin and the drawings
   // otherwise compile the first time they appear, and the game stalls right then
@@ -228,9 +255,9 @@ async function init() {
     const shown = [];
     for (const sc of [ext.scene, inside.scene]) sc.traverse((o) => { if (!o.visible) { o.visible = true; shown.push(o); } });
     renderer.setRenderTarget(composer.readBuffer); renderer.compile(ext.scene, camera);
-    const was = S.skin; setSkin(was === 'white' ? 'black' : 'white'); renderer.compile(hero.root, camera, ext.scene); setSkin(was);
     inside.warm();
     for (const o of shown) o.visible = false;
+    W.warm(); // v6-worlds
     // compiled is not linked: the driver finishes a program the first time something asks it for its uniforms
     for (const pr of renderer.info.programs) pr.getUniforms();
   }
@@ -253,6 +280,8 @@ async function init() {
   const local = (p) => lv.copy(p).sub(SP);
   const floorAlive = () => S.crumbleT < 0;
   function groundAt(p) { // world height of whatever is under p, or null: the void
+    if (S.world) return W.height(p.x, p.z); // v6-worlds
+    const da = apex.ground(p); if (da !== null) return da; // v6-worlds
     if (floorAlive()) {
       const dx = p.x - PLATFORM.center.x, dz = p.z - PLATFORM.center.z;
       if (Math.hypot(dx, dz) < ext.floor.userData.edge(Math.atan2(dz, dx)) - 0.5 && p.y > -4) return 0;
@@ -420,6 +449,7 @@ async function init() {
   // ── calling the ship: a shard thrown ahead; where it lands the ship assembles out of light ──
   const callFrom = new THREE.Vector3(), callTo = new THREE.Vector3(), callP = new THREE.Vector3(), oldShip = new THREE.Vector3();
   function callShip() {
+    if (S.mode === 'world') { tx('No vessel answers from here', 3); return; } // v6-worlds
     if (S.mode !== 'walk' || !S.grounded || S.climb || S.callT >= 0 || S.prepT >= 0) return;
     S.callT = 0; S.call = null;
   }
@@ -431,7 +461,7 @@ async function init() {
         const g = groundAt(callTo.setY(S.pos.y + 2));
         if (g === null || Math.abs(g - S.pos.y) > 1.6) continue;
         callTo.y = g;
-        if (solid(tmp3.copy(callTo).setY(g + HOVER)) || solid(tmp3.setY(g + 1)) || Math.hypot(callTo.x - S.pos.x, callTo.z - S.pos.z) < 5) continue;
+        if (solid(tmp3.copy(callTo).setY(g + HOVER)) || solid(tmp3.setY(g + 1)) || Math.hypot(callTo.x - S.pos.x, callTo.z - S.pos.z) < 5 || !apex.clear(callTo, 4.2)) continue; // v6-worlds: apex.clear
         return true;
       }
     }
@@ -692,6 +722,7 @@ async function init() {
   function reset() {
     cancelLater();
     C.reset();
+    W.reset(); // v6-worlds
     Object.assign(S, { mode: 'walk', walkT: 0, yaw: 0, pitch: 0.06, yawT: 0, pitchT: 0.06, facing: 0, reveal: 0, flood: 0, descent: 0, chapter: -1, endT: 0, crumbleT: -1, vy: 0, grounded: true, fade: 0, camInit: false, climb: false, shake: 0, dip: 0, crouch: 0, prepT: -1, landT: 9, dynoT: -1, callT: -1, call: null, slow: 1, wreckT: 0, dmg: 0, gunT: 0, grip: 0, shove: 0, fray: 0, noEnter: false, exitT: 0, exitBy: null, pyreT: 0 });
     ship.mend?.(); ship.damage?.(0); shots.clear(); ext.slabs.reset(); portalOff(); ext.portal.calm(0); final.uniforms.uGlitch.value = 0;
     S.pos.copy(SPAWN); S.safe.copy(SPAWN); S.vel.set(0, 0, 0);
@@ -718,7 +749,7 @@ async function init() {
     return fwd(S.yaw).multiplyScalar(mz).addScaledVector(right(S.yaw), mx);
   }
   // the structure is solid where a point sits inside its square section at that height (the tunnel is open)
-  const solid = (p) => { const L = local(p); return !inGate(L, 0) && Math.abs(L.x) + Math.abs(L.z) < structureRadius(Math.abs(L.y)); };
+  const solid = (p) => { if (S.world) return false; /* v6-worlds */ const L = local(p); return !inGate(L, 0) && Math.abs(L.x) + Math.abs(L.z) < structureRadius(Math.abs(L.y)); };
   const blocked = (x, z) => solid(tmp3.set(x, S.pos.y + STEP, z));
   const wallAhead = (dir) => solid(tmp3.copy(S.pos).addScaledVector(dir, 0.45).setY(S.pos.y + 1.3));
   const wallNormal = (out) => { const L = local(tmp3.copy(S.pos)); return out.set(Math.sign(L.x) || 1, 0, Math.sign(L.z) || 1).normalize(); };
@@ -812,6 +843,40 @@ async function init() {
     hero.animate(0, dt, S.t, { climb: 1, climbPhase: S.climbPh, dyno: S.dynoT >= 0 ? S.dynoT : 0, vy: S.vy });
     return Math.abs(S.vy);
   }
+  // v6-gait: what the soles stand on; and what a footfall does: heavier with speed, and with how hard it is braking
+  const gv = new THREE.Vector3(), dustV = new THREE.Vector3(), DUST = [0.12, 0.108, 0.10];
+  const footGround = (x, y, z) => groundAt(gv.set(x, y + 0.8, z));
+  function footfalls(inside_) {
+    const f = (inside_ ? inside.player : hero).falls;
+    if (f.n === (f.heard ?? 0)) return;
+    f.heard = f.n; // each body keeps its own count
+    if (f.v < 0.25 && f.brake < 0.3) { if (f.v > 0.05) sfx.step(inside_, false); return; }
+    const run = smooth(2.2, 4.6, f.v), brake = smooth(2, 5, f.brake) * smooth(0.6, 2, f.v), hit = Math.max(run, brake * 0.9);
+    sfx.step(inside_, f.v > 3 || brake > 0.4);
+    if (inside_) return;
+    footCam.dipV -= 0.10 + 0.42 * hit; footCam.swayV += f.side * (0.05 + 0.10 * hit);
+    if (hit > 0.15) fx.emit({ at: f.at, n: Math.round(6 + 16 * hit + 16 * brake), vel: dustV.copy(S.vel).multiplyScalar(brake > 0.4 ? 0.45 : -0.10).setY(0.25), spread: 0.7 + 0.9 * hit, flat: true, up: 0.4, life: 0.9 + 0.6 * hit, size: 0.13, color: W.dust(DUST), /* v6-worlds */ drag: 2.8, grav: -0.15 });
+  }
+  const footCam = { p: new THREE.Vector3(), v: new THREE.Vector3(), off: new THREE.Vector3(), dip: 0, dipV: 0, sway: 0, swayV: 0, side: 0.78, d: 5.2, pull: 1, t: -1 };
+  // v6-gait: the drive. A mass on two legs: the push has a ceiling and takes a moment to arrive, the brake too; nothing changes at once.
+  const acc = new THREE.Vector3(), aWant = new THREE.Vector3();
+  function drive(want, dt) {
+    const v = S.vel, sp = v.length(), top = want.length();
+    aWant.subVectors(want, v).multiplyScalar(top > 0 ? lerp(5, 2, clamp((top - WALK) / (RUN - WALK), 0, 1)) : 6);
+    aWant.clampLength(0, aWant.dot(v) < -0.2 ? BRAKE : PUSH * lerp(0.72, 1, clamp(sp / 1.4, 0, 1)));
+    acc.lerp(aWant, damp(lerp(7, 15, clamp(sp, 0, 1)), dt));
+    const along = acc.dot(v);
+    v.addScaledVector(acc, dt);
+    if (top === 0 && (v.length() < 0.03 || (along < 0 && acc.dot(v) > 0))) { v.set(0, 0, 0); acc.set(0, 0, 0); } // stopped: it does not rock back
+  }
+  // v6-gait: it turns like something with weight: the shoulders start, the feet follow; no snap to the new heading
+  let turnV = 0;
+  function heading(want, dt) {
+    tmp.copy(S.vel).addScaledVector(want, 0.35);
+    const err = tmp.lengthSq() > 0.02 ? Math.atan2(-tmp.x, -tmp.z) - S.facing : 0;
+    turnV = lerp(turnV, clamp(Math.atan2(Math.sin(err), Math.cos(err)) * 6, -4.6, 4.6), damp(S.grounded ? 11 : 3, dt));
+    S.facing += turnV * dt;
+  }
   function walkOut(dt) {
     S.dtNow = dt;
     if (S.climb) return climbing(dt);
@@ -820,16 +885,20 @@ async function init() {
     // a hard landing holds you while you rise out of it; a throw slows you
     if (S.landK > 0.6 && S.landT < 0.9) want.set(0, 0, 0);
     if (S.shove > 0.55) want.set(0, 0, 0);
+    if (S.world && S.arrT < 3.6) want.set(0, 0, 0); // v6-worlds: the picture first (ARRIVE)
     const moving = want.lengthSq() > 0;
-    if (moving) want.normalize().multiplyScalar(S.callT >= 0 ? 1.2 : k('ShiftLeft', 'ShiftRight') ? 5.4 : 2.1);
+    if (moving) want.normalize().multiplyScalar(S.callT >= 0 ? 1.2 : S.pace ?? (k('ShiftLeft', 'ShiftRight') ? RUN : WALK)); // v6-gait (S.pace: verify/gait.mjs)
     // weight: slow to get going, slow to stop; in the air you keep what you had
-    S.vel.lerp(want, damp(S.grounded ? (moving ? 2.4 : 3.6) : 0.5, dt));
+    // v6-gait
+    if (S.grounded) want.multiplyScalar(1 - (hero.hill > 0 ? 0.45 : 0.5 * hero.hill) * hero.hill); // a hill costs: slower up it, held back going down
+    if (S.grounded && S.shove < 0.1) drive(want, dt); else { S.vel.lerp(want, damp(S.grounded ? 3.6 : 0.5, dt)); acc.set(0, 0, 0); }
     if (moving && S.callT < 0 && wallAhead(tmp.copy(want).normalize()) && (S.grounded || S.vy < 3)) { startClimb(); return climbing(dt); }
     const nx = S.pos.x + S.vel.x * dt, nz = S.pos.z + S.vel.z * dt;
     if (!blocked(nx, nz)) { S.pos.x = nx; S.pos.z = nz; }
     else if (!blocked(nx, S.pos.z)) { S.pos.x = nx; S.vel.z *= 0.5; }
     else if (!blocked(S.pos.x, nz)) { S.pos.z = nz; S.vel.x *= 0.5; }
     else S.vel.multiplyScalar(0.3);
+    if (!S.world) apex.keepOut(S.pos); // v6-worlds: the mast
     // the tunnel's walls
     const gf = gateFrame(local(S.pos));
     const inT = gf.d > 0 && gf.d < GATE.L && gf.h < 4 && gf.h > -2 && Math.abs(gf.lat) < GATE.W + 3;
@@ -853,16 +922,15 @@ async function init() {
       if (S.fade >= 1) { S.pos.copy(S.safe); S.vel.set(0, 0, 0); S.vy = 0; S.fallT = 0; S.grounded = true; S.camInit = false; once('fell', () => tx('Signal recovered', 3)); }
     } else S.fade = Math.max(0, S.fade - dt * 0.8);
     const sp = Math.hypot(S.vel.x, S.vel.z);
-    if (sp > 0.25 && S.shove < 0.15) S.facing = lerpAngle(S.facing, Math.atan2(-S.vel.x, -S.vel.z), damp(S.grounded ? 4.5 : 1.5, dt));
+    if (S.shove < 0.15) heading(want, dt); // v6-gait
     S.crouch = Math.max(0, S.crouch - dt * 1.6);
     hero.root.position.copy(S.pos);
     hero.root.rotation.y = S.facing;
     calling(dt);
-    hero.animate(S.grounded ? sp / HERO_K : 0, dt, S.t, { air: S.grounded ? 0 : 1, vy: S.vy, crouch: S.crouch, prep: S.prepT >= 0 ? S.prepT / 0.14 : 0, land: landOpt(), landK: S.landK, throw: S.callT >= 0 ? Math.min(S.callT / 0.9, 1) : 0 });
-    // every footfall lands, on the foot: the heavier the stride, the more of it reaches the camera
-    const half = Math.floor(hero.phase * 2);
-    if (S.grounded && sp > 0.4 && half !== S.lastHalf) { sfx.step(false, sp > 3.5); if (sp > 3.5) S.shake = Math.max(S.shake, 0.09); }
-    S.lastHalf = half;
+    // v6-gait: `ground` is new in this call: what each foot stands on
+    hero.animate(S.grounded ? sp / HERO_K : 0, dt, S.t, { air: S.grounded ? 0 : 1, vy: S.vy, crouch: S.crouch, prep: S.prepT >= 0 ? S.prepT / 0.14 : 0, land: landOpt(), landK: S.landK, throw: S.callT >= 0 ? Math.min(S.callT / 0.9, 1) : 0, ground: footGround });
+    // v6-gait: every footfall lands, on the foot: the sound, the dust it lifts, the dip that reaches the camera
+    footfalls(false);
     if (gf.d < -1 || !inT) S.noEnter = false;
     throat(inT ? gf.d : 0, dt);
     if (inT && gf.d > 50 && !S.noEnter) startEnter('foot');
@@ -894,19 +962,19 @@ async function init() {
   }
 
   // inside the drawing: flat paper floor, a room
+  // v6-gait: the drawing is drawn at 1:1, so the same body is a head shorter in there and its paces a little slower
   function walkIn(dt) {
     const want = wishDir();
-    if (want.lengthSq() > 0) want.normalize().multiplyScalar(k('ShiftLeft', 'ShiftRight') ? 5.6 : 2.1);
-    S.vel.lerp(want, damp(7, dt));
+    if (want.lengthSq() > 0) want.normalize().multiplyScalar(k('ShiftLeft', 'ShiftRight') ? RUN * 0.92 : WALK); // v6-gait
+    drive(want, dt); // v6-gait
     S.pos.addScaledVector(S.vel, dt);
     S.pos.x = clamp(S.pos.x, -inside.bounds.x, inside.bounds.x); S.pos.z = clamp(S.pos.z, inside.bounds.zMin, inside.bounds.zMax);
     const sp = S.vel.length();
-    if (sp > 0.25) S.facing = lerpAngle(S.facing, Math.atan2(-S.vel.x, -S.vel.z), damp(8, dt));
+    heading(want, dt); // v6-gait
     inside.player.root.position.copy(S.pos);
     inside.player.root.rotation.y = S.facing;
     inside.player.animate(sp, dt, S.t);
-    S.step += sp * dt;
-    if (S.step > (sp > 4 ? 1.35 : 0.8)) { S.step = 0; sfx.step(true); }
+    footfalls(true); // v6-gait
     return sp;
   }
 
@@ -929,6 +997,8 @@ async function init() {
 
   // ── camera: a third-person orbit that never enters stone and glides ────
   const camInside = (p) => {
+    if (S.world) return false; // v6-worlds
+    if (apex.inGlass(p)) return true; // v6-worlds
     const L = local(p);
     if (inGate(L, 0.5)) return false;
     return Math.abs(L.x) + Math.abs(L.z) < structureRadius(Math.abs(L.y)) + 0.6;
@@ -946,6 +1016,40 @@ async function init() {
     if (cam !== camera || !S.camInit) { cam.position.copy(camWant); if (cam === camera) S.camInit = true; }
     else cam.position.lerp(camWant, damp(stiff, dt));
     cam.lookAt(tmp2.copy(cam.position).add(camDir));
+  }
+
+  // v6-gait: the camera on foot: chest high, near, on a long lens. It follows a point that a spring drags behind the body, so
+  // the body moves inside the frame: it gets away from it when it sets off, and walks back into it when it stops. Running across
+  // the frame it is kept behind the middle, with the room in front. Turning the head is never on the spring. Each footfall is a dip.
+  const fcT = new THREE.Vector3(), fcA = new THREE.Vector3();
+  function walkCam(dt) {
+    const c = footCam, r = right(S.yaw), v = S.vel, sp = Math.hypot(v.x, v.z), run = smooth(2, 5, sp);
+    fcT.copy(S.pos).setY(S.pos.y + (S.climb ? 1.5 : 1.28) * HERO_K);
+    const cut = !S.camInit, W = S.climb ? 5.5 : 7.5, Z = 0.85;
+    // where the spring would trail at a steady pace is given back, and across the frame a little more: the room in front
+    const across = v.dot(r), lead = (2 * Z) / W;
+    if (S.grounded) fcT.addScaledVector(v, lead * 0.92).addScaledVector(r, clamp(across * 0.16, -0.75, 0.75));
+    if (cut || c.p.distanceToSquared(fcT) > 100) { c.p.copy(fcT); c.v.set(0, 0, 0); c.off.set(0, 0, 0); c.pull = 1; c.dip = c.dipV = c.sway = c.swayV = 0; }
+    // implicit: the same spring at 30 and at 120 frames
+    fcA.subVectors(fcT, c.p).multiplyScalar(W * W * dt).add(c.v).divideScalar(1 + 2 * Z * W * dt + W * W * dt * dt); c.v.copy(fcA); c.p.addScaledVector(c.v, dt);
+    c.dipV = (c.dipV - c.dip * 210 * dt) / (1 + 17 * dt + 210 * dt * dt); c.dip += c.dipV * dt;
+    c.swayV = (c.swayV - c.sway * 60 * dt) / (1 + 10 * dt + 60 * dt * dt); c.sway += c.swayV * dt;
+    c.side = lerp(c.side, 0.78 - 1.1 * smooth(1, 4, -across), damp(1.4, dt)); // running left, it changes shoulder
+    c.d = lerp(c.d, S.climb ? 8 : 5.3 + 0.5 * run, damp(2.2, dt));
+    const cp = Math.cos(S.pitch), dist = c.d - Math.max(S.pitch, 0) * 1.4;
+    camDir.set(-Math.sin(S.yaw) * cp, Math.sin(S.pitch), -Math.cos(S.yaw) * cp);
+    // the stone: it comes in at once and lets out slowly
+    let q = 1; for (let i = 0; i < 14 && camInside(camWant.copy(c.p).addScaledVector(camDir, -dist * q).addScaledVector(r, c.side * q)); i++) q *= 0.8;
+    c.pull = cut ? q : lerp(c.pull, q, damp(q < c.pull ? 16 : 2.5, dt));
+    camWant.copy(c.p).addScaledVector(camDir, -dist * c.pull).addScaledVector(r, c.side * c.pull);
+    const g = groundAt(tmp2.copy(camWant).setY(camWant.y + 1)); if (g !== null && camWant.y < g + 0.4) camWant.y = g + 0.4;
+    // another camera had it until now: glide over from there
+    if (!cut && c.t !== frameN - 1) c.off.subVectors(camera.position, camWant);
+    c.t = frameN; c.off.multiplyScalar(Math.exp(-dt * 3.2));
+    camera.position.copy(camWant).add(c.off).addScaledVector(r, c.sway); camera.position.y += c.dip;
+    S.camInit = true;
+    camera.lookAt(tmp2.copy(camera.position).add(camDir));
+    camera.fov = lerp(camera.fov, S.climb ? 46 : 40 + 5 * run, damp(1.8, dt)); camera.updateProjectionMatrix();
   }
 
   // ── the ship ───────────────────────────────────────────────────────────
@@ -1043,6 +1147,8 @@ async function init() {
         hitSurface(nTmp.copy(tmp).sub(tmp2).normalize(), 5);
       }
     }
+    // v6-worlds: the landing, the mast and the glass are solid to the hull
+    if (S.mode === 'ship' && sh.pos.y > SP.y + 470) { tmp2.copy(tmp.copy(sh.pos).sub(SP)); if (apex.push(tmp, 4.4)) { sh.pos.copy(tmp).add(SP); hitSurface(nTmp.copy(tmp).sub(tmp2).normalize(), 4.4); if (S.mode !== 'ship') return 0; } }
     if (S.mode === 'ship') { meetSlabs(); if (S.mode !== 'ship') return 0; }
     // ground: it settles when slow and close, and never sinks into it
     const g = groundAt(tmp.copy(sh.pos));
@@ -1147,6 +1253,7 @@ async function init() {
 
   // ── HUD ────────────────────────────────────────────────────────────────
   let hudT = 0;
+  const GLASS = '<span><b>W</b>Into the glass</span>'; // v6-worlds
   const r1 = $('#r-k1'), v1 = $('#r-v1'), v2 = $('#r-v2'), v3 = $('#r-v3'), k3 = $('#r-k3'), gauge = $('#gauge i');
   const km = (d) => (d > 1000 ? `${(d / 1000).toFixed(2)} km` : `${Math.round(d)} m`);
   // the hint: a red mark on the opening, pinned to the screen edge when it is out of view.
@@ -1194,8 +1301,10 @@ async function init() {
       v3.style.color = hurt && S.dmg > 0.5 ? 'var(--signal)' : '';
       gauge.style.setProperty('--y', `${(((p.y - SP.y) * 1.2) % 60 + 60) % 60}px`);
     }
+    if (S.world) { r1.textContent = 'Way back'; v1.textContent = km(S.pos.distanceTo(W.back)); v2.textContent = `${Math.round(S.pos.y)} m`; k3.textContent = 'Signal'; v3.textContent = 'None'; v3.style.color = ''; } // v6-worlds
     v1.dataset.m = v1.textContent; v2.dataset.m = v2.textContent; v3.dataset.m = v3.textContent;
-    if (S.mode === 'walk') setPrompt(S.climb ? '<span><b>W</b>Climb</span><span><b>Shift</b>Leap</span><span><b>Space</b>Let go</span>' : nearShip() && S.sh.mat >= 1 ? '<span><b>E</b>Board</span>' : S.told.has('board') && (S.sh.mat <= 0 || S.sh.pos.distanceTo(S.pos) > 60) ? '<span><b>Q</b>Call the ship</span>' : '');
+    if (S.mode === 'walk') setPrompt((S.climb ? '<span><b>W</b>Climb</span><span><b>Shift</b>Leap</span><span><b>Space</b>Let go</span>' : nearShip() && S.sh.mat >= 1 ? '<span><b>E</b>Board</span>' : S.told.has('board') && (S.sh.mat <= 0 || S.sh.pos.distanceTo(S.pos) > 60) ? '<span><b>Q</b>Call the ship</span>' : '') + (W.near() ? GLASS : '')); // v6-worlds: the glass
+    else if (S.mode === 'world') setPrompt(W.near() ? GLASS : ''); // v6-worlds
     else if (S.mode === 'ship') setPrompt((S.sh.land > 0.92 ? '<span><b>W A S D</b>Lift off</span><span><b>E</b>Leave</span>' : '<span><b>Space</b>Rise</span><span><b>C</b>Sink</span><span><b>Shift</b>Boost</span>' + (C.active() ? '' : `<span><b>${freeLook ? 'X' : 'Click'}</b>Fire</span>`)) + C.prompt());
     else if (S.mode === 'inside') setPrompt('<span><b>E</b>Cut a way out</span>');
     else setPrompt('');
@@ -1228,7 +1337,9 @@ async function init() {
     requestAnimationFrame(frame);
   }
 
+  let frameN = 0; // v6-gait: walkCam knows by it whether it had the camera on the last frame
   function update(dt, rdt) {
+    frameN++; // v6-gait: frameN
     U.uTime.value = S.t;
     final.uniforms.uTime.value = S.t;
     S.yaw = lerpAngle(S.yaw, S.yawT, damp(22, dt));
@@ -1271,17 +1382,18 @@ async function init() {
       case 'walk': {
         S.walkT += dt;
         walkOut(dt);
+        if (S.mode === 'walk' && !S.climb && W.touch()) break; // v6-worlds: a glass takes you
         shipPhysics(dt);
-        orbit(camera, tmp.copy(S.pos).setY(S.pos.y + 1.5 * HERO_K), (S.climb ? 8.5 : 6.2) - Math.max(S.pitch, 0) * 1.5, 0.8, dt, true, S.climb ? 6 : 14);
+        walkCam(dt); // v6-gait
         shakeCam(dt);
-        camera.fov = lerp(camera.fov, 50, damp(2, dt)); camera.updateProjectionMatrix();
-        if (S.heroCam) S.heroCam();
+        if (S.heroCam) { camera.fov = 50; camera.updateProjectionMatrix(); S.heroCam(); } // v6-gait: the verify shots were framed at 50
         heroLights();
         if (S.walkT > 14) setHelp(freeLook ? 'Drag to look · Esc pause' : '');
         if (S.walkT > 18 || Math.hypot(S.pos.x, S.pos.z) < 1500) once('open', () => tx('One line is open'));
         if (S.pos.y > 100 && gateDist(S.pos) < 70) once('gate', () => tx('Entrance: unlisted', 5));
         break;
       }
+      case 'transit': case 'world': { shots.clear(); W.frame(dt); S.heroCam?.(); break; } // v6-worlds. No shot fired at the top follows you through the glass
       case 'ship': {
         flyShip(dt);
         const sp01 = shipPhysics(dt);
@@ -1400,6 +1512,7 @@ async function init() {
     const indoors = S.mode === 'inside' || S.mode === 'end' || S.mode === 'exit';
     if (!indoors) { fx.update(dt, camera, bufH.y); shots.update(dt); }
     final.uniforms.uFade.value = S.fade;
+    W.after(dt); apex.update(camera, S.mode === 'transit'); if (S.world) return; // v6-worlds: nothing of the void is lit or moved from there
     // the line and the gate wake as you come close
     const aboard = S.mode === 'ship' || S.mode === 'wreck' || S.mode === 'collapse' || (S.mode === 'enter' && S.enterBy === 'ship');
     const p = aboard ? S.sh.pos : S.pos;
@@ -1508,7 +1621,6 @@ async function init() {
       hero: () => { stand(SPAWN.clone(), 0, 0.06); S.heroCam = () => { camera.position.set(S.pos.x - 1.9, 1.5, S.pos.z - 3.1); camera.lookAt(S.pos.x, 1.15, S.pos.z); }; },
       heroBack: () => { stand(SPAWN.clone(), 0.2, 0.06); S.heroCam = () => { camera.position.set(S.pos.x + 1.6, 1.7, S.pos.z + 3.4); camera.lookAt(S.pos.x, 1.2, S.pos.z); }; },
       heroFace: () => { stand(SPAWN.clone(), 0, 0.06); S.heroCam = () => { camera.position.set(S.pos.x - 1.3, 2.0, S.pos.z - 0.1); camera.lookAt(S.pos.x, 1.96, S.pos.z); }; },
-      heroBlack: () => { setSkin('black'); shots.hero(); },
       heroWalk: () => { stand(SPAWN.clone(), -Math.PI / 2, 0.06); keys.add('KeyW'); S.heroCam = () => { camera.position.set(S.pos.x, 1.0, S.pos.z + 4.2); camera.lookAt(S.pos.x, 0.9, S.pos.z); }; },
       heroRun: () => { stand(SPAWN.clone(), -Math.PI / 2, 0.06); keys.add('KeyW'); keys.add('ShiftLeft'); S.heroCam = () => { camera.position.set(S.pos.x, 1.0, S.pos.z + 5); camera.lookAt(S.pos.x, 0.9, S.pos.z); }; },
       boost: () => { fly(new THREE.Vector3(-180, 300, 1150), -0.18, 0.02); S.crumbleT = 30; sh.vel.set(0, 0, -150); sh.boost = 1; sh.yaw = -0.18; keys.add('KeyW'); keys.add('ShiftLeft'); },
@@ -1542,9 +1654,25 @@ async function init() {
       boostRear: () => { shots.boostSide(); S.heroCam = () => { camera.position.copy(sh.pos).add(new THREE.Vector3(13, 5, 13)); camera.lookAt(sh.pos.x, sh.pos.y - 1, sh.pos.z - 2); }; },
       shipClose: () => { stand(new THREE.Vector3(-4, 0, 1601), -2.2, -0.05); S.heroCam = () => { camera.position.set(-6, 3.2, 1606); camera.lookAt(8.5, 1.4, 1591); }; },
     };
+    // v6-worlds: the summit, the glass, the planets. eye and giant are the frames you arrive on
+    const summit = (x, z, y, pi) => { S.crumbleT = 30; stand(new THREE.Vector3(x, apex.deck + 0.2, z), y, pi); S.told.add('board'); away(); };
+    const on = (n, x, z, y = 0, pi = 0) => { S.crumbleT = 30; away(); W.go(n); if (x !== undefined) { S.arrT = 20; S.pos.set(x, W.height(x, z), z); S.facing = y; aim(y, pi); body.classList.remove('is-cine'); } };
+    Object.assign(shots, {
+      apex: () => { fly(new THREE.Vector3(-46, apex.deck + 9, 62), -0.62, 0.1); S.crumbleT = 30; sh.pos.set(26, apex.deck + 15, 26); sh.yaw = 0.9; S.heroCam = () => { camera.position.set(-40, apex.deck + 5, 74); camera.lookAt(-3, apex.deck + 17, 0); }; },
+      apexGround: () => { stand(SPAWN.clone(), 0, 0.3); S.heroCam = () => { camera.fov = 9; camera.updateProjectionMatrix(); camera.lookAt(0, apex.deck - 60, 0); }; },
+      apexFar: () => { stand(SPAWN.clone(), 0, 0.5); S.heroCam = () => { camera.fov = 36; camera.updateProjectionMatrix(); camera.lookAt(0, apex.deck - 230, 0); }; },   // from the ground, where the ship waits
+      apexNear: () => { summit(1, 17, 0.03, 0.14); },
+      sphere1: () => { summit(-6.4, 6, 0.83, 0.02); }, sphere2: () => { summit(6.4, 6, -0.83, 0.02); },
+      glass: () => { summit(-9, 3.2, 0.9, 0.02); keys.add('KeyW'); },
+      eye: () => on(1), eyeWalk: () => { on(1, 4, -70); keys.add('KeyW'); }, eyeFar: () => on(1, 10, -900),
+      giant: () => on(2), giantWalk: () => { on(2, -3, -46, 0.12); keys.add('KeyW'); }, back: () => on(1, 27, 42, Math.PI + 0.53, 0.02), back2: () => on(2, 27, 42, Math.PI + 0.53, 0.02),
+      soles: () => { on(2, 0, -30, -Math.PI / 2); keys.add('KeyW'); S.heroCam = () => { camera.position.set(S.pos.x + 0.3, S.pos.y + 0.5, S.pos.z - 3.2); camera.lookAt(S.pos.x + 0.2, S.pos.y + 0.55, S.pos.z); camera.fov = 40; camera.updateProjectionMatrix(); }; },
+      climbCap: () => { summit(9, 9, 0, 0); S.pos.set(11, 1086, 11); S.facing = Math.PI / 4; aim(Math.PI / 4, 0.1); keys.add('KeyW'); },
+      collapseTop: () => { const f = new THREE.Vector3(60, 1150, 420); fly(f, yawTo(f, new THREE.Vector3(0, 1000, 0)), -0.32); S.crumbleT = 30; shipCam(21, 1); C.fire(); C.seek(+(new URLSearchParams(location.search).get('t') ?? 4), true); },
+    });
     shots[SHOT]?.();
     // &at=seconds: played forward at 60 steps a second behind the picture, then held. The same frame every time
-    const step = (sec) => { for (let i = 0, n = Math.round(sec * 60); i < n; i++) { S.t += S.slow / 60; update(S.slow / 60, 1 / 60); } };
+    const step = (sec, hz = 60) => { for (let i = 0, n = Math.round(sec * hz); i < n; i++) { S.t += S.slow / hz; update(S.slow / hz, 1 / hz); } }; // v6-gait: hz
     const until = new URLSearchParams(location.search).get('at');
     if (until !== null) { step(+until); S.paused = true; }
     window.__step = step;
@@ -1553,6 +1681,6 @@ async function init() {
     window.__S = S; window.__cam = camera; window.__inside = inside; window.__T3 = THREE; window.__C = C; window.__shots = shots; // film capture (verify/film.mjs)
     window.__keys = keys; window.__r = renderer;
   }
-  window.__cam = camera; window.__dbg = { shots, fx, composer, ext, ship, hero, rim, key, final }; // verify/play.mjs reads them
+  window.__cam = camera; window.__dbg = { shots, fx, composer, ext, ship, hero, rim, key, final, apex, worlds: W }; // verify/play.mjs reads them; v6-worlds: apex, worlds
   requestAnimationFrame(frame);
 }

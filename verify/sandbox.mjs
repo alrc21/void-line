@@ -47,5 +47,17 @@ console.log('mode after the opening:', await S(() => __S.mode));
 console.log('sounds decoded:', await S(() => window.__clips?.() ?? 'n/a'), '| marks font:', await S(() => [...document.fonts].filter((f) => f.family.includes('Void Marks')).map((f) => f.status).join()));
 await p.setViewportSize({ width: 1500, height: 940 }); await p.waitForTimeout(2000);
 await p.screenshot({ path: `${OUT}/sb-resize-in.jpg`, type: 'jpeg', quality: 80 });
+// the boot card's choice: it writes the hash and reloads the frame; the other subject must be the one that loads
+await p.goto('http://localhost:5300/__outer.html');
+const f2 = () => p.mainFrame().childFrames()[0];
+await f2().waitForFunction(() => !document.querySelector('#enter').disabled, null, { timeout: 30000 });
+const other = await f2().evaluate(() => document.querySelector('[data-choose="subject"] button[aria-pressed="false"]')?.dataset.id);
+if (other) {
+  await f2().click(`[data-choose="subject"] [data-id="${other}"]`);
+  const ok = await f2().waitForFunction((o) => window.__pick?.subject === o && !document.querySelector('#enter').disabled, other, { timeout: 30000 }).then(() => true, () => false);
+  console.log('choice survives the reload in the sandbox:', ok, '→', ok ? await f2().evaluate(() => JSON.stringify(__pick)) : 'no');
+} else console.log('only one subject to choose');
 console.log(errs.length ? 'ERRORS:\n' + errs.join('\n') : 'no console errors');
+// what the host's policy refused is never expected: a model's images went that way once, and the subject arrived untextured
+const refused = errs.filter((e) => /Content Security Policy|Couldn't load/.test(e)).length; console.log('refused by the host policy:', refused); if (refused) process.exitCode = 1;
 await b.close(); srv.close();

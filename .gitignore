@@ -1,6 +1,7 @@
 node_modules
 dist
 verify/*.png
+verify/*.jpg
 blender/vendor/
 type/.venv/
 type/src/
